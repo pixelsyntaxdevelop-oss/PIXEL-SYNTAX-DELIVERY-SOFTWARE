@@ -13,8 +13,13 @@ export function passportExpiryStatus(number: string | null | undefined, expiry: 
   return days < 0 ? 'expired' : days <= 30 ? 'due' : 'valid';
 }
 
-export function isPassportDocument(type: { document_type_id: string; document_type_name?: string }) {
+export function isPassportDocument(
+  document: { document_type_id: string; document_type_name?: string },
+  catalog: { id: string; code?: string; name?: string }[] = [],
+) {
   const normalize = (value: string) => value.toUpperCase().replace(/[^A-Z]/g, '');
-  return ['DTPASSPORT', 'DTPIXELSMARTPASSPORT'].includes(normalize(type.document_type_id)) ||
-    ['PASSPORT', 'PASSPORTCOPY', 'EMPLOYEEPASSPORT'].includes(normalize(type.document_type_name || ''));
+  const type = catalog.find(item => item.id === document.document_type_id);
+  const passportCodes = ['PASSPORT', 'PASSPORTCOPY', 'EMPLOYEEPASSPORT', 'PASSPORTSCAN', 'PIXELSMARTPASSPORT'];
+  return ['DTPASSPORT', 'DTPIXELSMARTPASSPORT'].includes(normalize(document.document_type_id)) ||
+    [type?.code, type?.name, document.document_type_name].some(value => value && passportCodes.includes(normalize(value)));
 }

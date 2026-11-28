@@ -33,4 +33,37 @@ begin
     'tenant-copy.pdf','application/pdf',20,'documents/other_tenant/employees/smart/test-copy','same-bytes','synthetic-reviewer');
   assert (select count(*) from document_files where checksum = 'same-bytes') = 2;
 end $$;
+do $$
+declare
+  tenant constant text := 'company_pixel_syntax';
+  actor constant text := 'synthetic-reviewer';
+  employee constant text := 'test_employee';
+  before_identity constant jsonb := '{"fullName":"Synthetic First","emiratesId":"784199000000001","passportNumber":"ZX0000000","dateOfBirth":"1990-01-01"}';
+  renewal_identity constant jsonb := before_identity || '{"passportNumber":"ZX0000009"}'::jsonb;
+  later_identity constant jsonb := before_identity - 'passportNumber';
+  renewed_files constant jsonb := '[{"kind":"passport","number":"ZX0000009","expiry_date":"2032-01-01","mime_type":"application/pdf","file_size":20,"file_name":"new-passport.pdf","storage_path":"documents/company_pixel_syntax/employees/smart/renewed","checksum":"passport-renewed"}]';
+  later_files constant jsonb := '[{"kind":"visa","number":"VISA001","mime_type":"application/pdf","file_size":20,"file_name":"later-visa.pdf","storage_path":"documents/company_pixel_syntax/employees/smart/later","checksum":"later-visa"}]';
+  renewal_request uuid := gen_random_uuid();
+  result jsonb;
+begin
+  update public.employees set emirates_id_number = '784199000000001', passport_number = 'ZX0000000',
+    date_of_birth = '1990-01-01' where tenant_id = tenant and id = employee;
+  result := public.pixel_smart_employee_documents(tenant, actor, employee, renewal_request, 'renewal',
+    renewal_identity || jsonb_build_object('evidence',renewal_identity), '{}', renewed_files, false, before_identity);
+  assert result#>>'{employee,passport_number}' = 'ZX0000009';
+  result := public.pixel_smart_employee_documents(tenant, actor, employee, renewal_request, 'renewal',
+    renewal_identity || jsonb_build_object('evidence',renewal_identity), '{}', renewed_files, false, renewal_identity);
+  assert result#>>'{employee,passport_number}' = 'ZX0000009';
+  begin
+    perform public.pixel_smart_employee_documents(tenant, actor, employee, gen_random_uuid(), 'stale',
+      later_identity || jsonb_build_object('evidence',later_identity), '{}', later_files, false, before_identity);
+    raise exception 'Stale identity snapshot should be rejected';
+  exception when sqlstate 'PX002' then null;
+  end;
+  result := public.pixel_smart_employee_documents(tenant, actor, employee, gen_random_uuid(), 'later',
+    later_identity || jsonb_build_object('evidence',later_identity), '{}', later_files, false, renewal_identity);
+  assert result#>>'{employee,visa_number}' = 'VISA001';
+  assert (select count(*) from public.document_files where checksum = 'passport-renewed') = 1;
+  assert (select count(*) from public.document_files where checksum = 'later-visa') = 1;
+end $$;
 rollback;

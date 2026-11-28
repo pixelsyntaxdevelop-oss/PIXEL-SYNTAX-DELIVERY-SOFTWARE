@@ -136,7 +136,13 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
       const result = save
         ? await apiClient.upload<SaveResult>(endpoint + '/save' + suffix, body, setProgress)
         : await apiClient.post<SaveResult>(endpoint + '/review' + suffix, body);
-      if (result.error) setError(result.error);
+      if (result.error) {
+        setError(result.error);
+        if (['REVIEW_EXPIRED', 'REVIEW_REQUIRED', 'IDENTITY_PROOF_REQUIRED'].includes(result.code || '')) {
+          setReady(false);
+          setConfirmPassportChange(false);
+        }
+      }
       else if (save && result.data?.employee) onSaved(result.data.employee);
       else if (save) setError('The saved employee is unavailable. Open the employee list to verify the result.');
       else if (result.data?.ready) {
@@ -259,6 +265,9 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
           <progress aria-label={status} {...(status.toLowerCase().includes('reading') || status.startsWith('Uploading originals') ? { value: progress, max: 1 } : {})} />
         </div>}
         {ready && <p role="status">Identity and duplicate checks passed. Confirm the details and originals above before saving.</p>}
+        {employeeId && !ready && uploads.some(item => item.review?.extraction.kind === 'passport') && (
+          <p className="text-xs text-slate-500">For a changed passport number, add a separate Emirates ID scan and mark it “Use only to verify identity”.</p>
+        )}
         {ready && passportChange && <label className="flex items-center gap-2">
           <input type="checkbox" checked={confirmPassportChange} disabled={busy} onChange={event => setConfirmPassportChange(event.target.checked)} />
           Confirm updating the employee's passport number to the number reviewed above.

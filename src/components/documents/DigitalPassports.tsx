@@ -40,8 +40,11 @@ export function DigitalPassports({ employees, onSaved }: { employees: Employee[]
     setLoading(true);
     setError('');
     try {
-      const result = await documentService.getDocuments({ entityType: 'Employee', entityId: employee.id, pageSize: 500 });
-      setDocuments(result.documents.filter(isPassportDocument));
+      const [result, catalog] = await Promise.all([
+        documentService.getDocuments({ entityType: 'Employee', entityId: employee.id, pageSize: 500 }),
+        documentService.getDocumentTypes('EMPLOYEE'),
+      ]);
+      setDocuments(result.documents.filter(document => isPassportDocument(document, catalog)));
       if (result.totalPages > 1) setError('Only the first 500 employee documents are shown.');
     } catch {
       setError('Passport files could not be loaded. Check your document permissions and retry.');

@@ -489,8 +489,6 @@ export function createPassportRouter(db: any, getGeminiClient?: () => GoogleGenA
       // Update Employee Master
       const emp = (db.masterEmployees || []).find((e: any) => e.id === custody.employee_id && e.tenant_id === tenantId);
       if (emp) {
-        if (passport_number) emp.passport_number = passport_number.trim();
-        if (pExp) emp.passport_expiry = pExp;
         if (branch_name) emp.branch_name = branch_name;
         if (storage_location && custody.status === 'WITH_COMPANY') emp.passport_location = storage_location;
         emp.updated_at = now;
@@ -655,8 +653,6 @@ export function createPassportRouter(db: any, getGeminiClient?: () => GoogleGenA
         }
 
         // Update employee
-        emp.passport_number = pNum;
-        emp.passport_expiry = pExp;
         emp.passport_status = 'With Company';
         emp.passport_location = loc;
         emp.passport_handler = userName;

@@ -118,6 +118,15 @@ async function matchVaultDocument(db: SupabaseClient, tenant: string, extraction
   return { employee: verifiedVaultEmployee(evidence, employees) } as const;
 }
 
+const vaultScope = (employeeId = '') => `vault:${employeeId}`;
+const vaultManualKinds = ['visa', 'driving_license', 'labour_card', 'passport'];
+
+function hasMatchingEmiratesIdProof(documents: Review[], employee: Values) {
+  return documents.some(doc => doc.evidenceOnly && doc.extraction.kind === 'emirates_id' &&
+    Boolean(employee.emiratesId) && identityMatchValue('emiratesId', reviewedExtractionValues(doc.extraction).emiratesId || '') ===
+    identityMatchValue('emiratesId', employee.emiratesId || ''));
+}
+
 type Review = { extraction: Extraction; signature: string; expires: number; values: Values; evidenceOnly?: boolean };
 
 async function getOptions(db: SupabaseClient, tenant: string) {
@@ -154,7 +163,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   if (!enabled) return reply({ error: 'Smart Upload is awaiting administrator configuration.' }, 503);
   const action = pathname.slice(smartEmployeePath.length + 1);
   if (!['extract', 'review', 'save'].includes(action)) return reply({ error: 'Unknown operation.' }, 404);
-  if (vault && (employeeId || action !== 'extract')) return reply({ error: 'Invalid vault operation.' }, 400);
+  if (vault && (action === 'extract' ? Boolean(employeeId) : !employeeId)) return reply({ error: 'Invalid vault operation.' }, 400);
   if (employeeId && !/^[A-Za-z0-9_-]{1,64}$/.test(employeeId)) return reply({ error: 'Employee not found.' }, 404);
   const tenant = session.tenantId;
   let employeeIdentity: Values | undefined;
@@ -190,7 +199,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
       chunks.push(new Uint8Array(value));
     }
   } catch {
-    return reply({ error: 'Upload interrupted. Please retry.' }, 400);
+    return reply({ error: 'Upload interrupted. Please retry.', code: 'UPLOAD_INTERRUPTED' }, 400);
   }
   let form: FormData;
   try {
@@ -222,12 +231,21 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
     const expires = Date.now() + reviewLifetime;
     if (vault) {
       try {
+        if (url.searchParams.get('manual') === '1') throw new Error('Select the employee and add a separate Emirates ID scan.');
         const match = await matchVaultDocument(db, tenant, extraction);
         if ('unavailable' in match) return reply({ error: 'Employee or duplicate verification is unavailable.' }, 503);
-        const signature = sign(signedReview(session, match.employee.id, digest, extraction, expires), secret);
+        const signature = sign(signedReview(session, vaultScope(match.employee.id), digest, extraction, expires), secret);
         return reply({ signature, digest, expires, extraction, employee: match.employee });
       } catch (error) {
-        return reply({ error: error instanceof Error ? error.message : 'Document verification failed.' }, 422);
+        const message = error instanceof Error ? error.message : 'Document verification failed.';
+        const evidence = reviewedExtractionValues(extraction);
+        if (vaultManualKinds.includes(extraction.kind) && !(
+          extraction.kind === 'passport' && !evidence.passportNumber
+        )) {
+          const signature = sign(signedReview(session, vaultScope(), digest, extraction, expires), secret);
+          return reply({ signature, digest, expires, extraction, needsEvidence: true, message });
+        }
+        return reply({ error: message }, 422);
       }
     }
     const signature = sign(signedReview(session, employeeId, digest, extraction, expires), secret);
@@ -237,12 +255,19 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   let details: Record<string, string>;
   let evidenceIdentity: Values;
   let passportChange = false;
+  let vaultManual = false;
   let documents: (Review & { digest: string; file?: File; bytes?: Buffer })[];
   try {
     const raw = JSON.parse(text(form.get('review')));
     requestId = text(raw.requestId);
     if (!/^[0-9a-f-]{36}$/.test(requestId)) throw new Error('Invalid upload reference.');
     if (!Array.isArray(raw.documents) || raw.documents.length < 1 || raw.documents.length > maxDocuments) throw new Error('Select up to six documents.');
+    if (vault && (raw.documents.length > 2 || raw.documents.filter((doc: Review) => doc.evidenceOnly !== true).length !== 1)) {
+      throw new Error('Review one vault document and at most one supporting Emirates ID at a time.');
+    }
+    if (vault && action === 'save' && raw.confirmVaultMatch !== true) {
+      throw new Error('Confirm this employee and document match before saving.');
+    }
     const files = form.getAll('file');
     if (action === 'save' && files.length !== raw.documents.length) throw new Error('Select all original files again.');
     if (action === 'save' && files.reduce((total, file) => total + (file instanceof File ? file.size : 0), 0) > 20 * 1024 * 1024) {
@@ -252,10 +277,21 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
     for (const [index, review] of raw.documents.entries()) {
       const input = action === 'save' ? await readSmartFile(files[index]) : undefined;
       const digest = input ? hash(input.bytes) : text(review.digest);
-      const expected = sign(signedReview(session, employeeId, digest, review.extraction, review.expires), secret);
-      if (!/^[a-f0-9]{64}$/.test(text(review.signature)) || !crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(review.signature, 'hex')) ||
-          !Number.isFinite(review.expires) || review.expires < Date.now()) {
-        throw new Error('Document review expired or changed. Run extraction again.');
+      const isSupporting = Boolean(employeeId && review.evidenceOnly === true);
+      const scope = vault && !isSupporting ? vaultScope(employeeId) : employeeId;
+      const matches = (scopeId: string) => {
+        const expected = sign(signedReview(session, scopeId, digest, review.extraction, review.expires), secret);
+        return /^[a-f0-9]{64}$/.test(text(review.signature)) &&
+          crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(review.signature, 'hex'));
+      };
+      if (!Number.isFinite(review.expires) || review.expires < Date.now()) {
+        return reply({ error: 'Document review expired. Read the original again and reconfirm the match.', code: 'REVIEW_EXPIRED' }, 422);
+      }
+      if (!matches(scope)) {
+        if (!vault || isSupporting || !vaultManualKinds.includes(review.extraction?.kind) || !matches(vaultScope())) {
+          throw new Error('Document review expired or changed. Run extraction again.');
+        }
+        vaultManual = true;
       }
       const values = validateValues(review.values);
       const verified = reviewedExtractionValues(review.extraction);
@@ -279,9 +315,20 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
     const evidence = documents.map(doc => reviewedExtractionValues(doc.extraction));
     if (documents.every(doc => doc.evidenceOnly)) throw new Error('Select at least one document to save.');
     const passportEvidence = evidence[documents.findIndex(doc => !doc.evidenceOnly && doc.extraction.kind === 'passport')];
-    verifyDocumentIdentity(evidence, employeeIdentity, Boolean(passportEvidence?.passportNumber));
     passportChange = Boolean(employeeIdentity && passportEvidence?.passportNumber &&
       identityMatchValue('passportNumber', employeeIdentity.passportNumber || '') !== identityMatchValue('passportNumber', passportEvidence.passportNumber));
+    if ((vaultManual || passportChange) && (!employeeIdentity || !hasMatchingEmiratesIdProof(documents, employeeIdentity))) {
+      return reply({ error: 'Add a separate Emirates ID scan matching the selected employee, then verify the documents again.',
+        code: 'IDENTITY_PROOF_REQUIRED' }, 422);
+    }
+    try {
+      verifyDocumentIdentity(evidence, employeeIdentity, passportChange);
+    } catch (error) {
+      if (vault && action === 'save') {
+        return reply({ error: (error as Error).message, code: 'REVIEW_REQUIRED' }, 422);
+      }
+      throw error;
+    }
     if (passportChange && action === 'save' && raw.confirmPassportChange !== true) {
       throw new Error('Confirm the proposed passport number change before saving.');
     }
@@ -364,7 +411,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
       PX005: ['Multiple existing records match a document type. Resolve them in the document vault first.', 409],
     };
     const [message, status] = known[error.code] || ['The employee document transaction is unavailable. Retry with the same files.', 503];
-    return reply({ error: message }, status);
+    return reply({ error: message, ...(error.code === 'PX002' ? { code: 'REVIEW_REQUIRED' } : {}) }, status);
   }
   return reply(action === 'review' ? { ...data, passportChange } : data, action === 'save' ? 201 : 200);
 }

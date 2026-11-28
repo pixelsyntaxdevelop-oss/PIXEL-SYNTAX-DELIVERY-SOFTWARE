@@ -60,7 +60,10 @@ test('passport expiry boundaries use the Dubai calendar and distinguish missing 
   assert.equal(passportExpiryStatus('ZZ0000000', '2027-01-02', today), 'due');
   assert.equal(passportExpiryStatus('ZZ0000000', '2027-02-01', today), 'due');
   assert.equal(passportExpiryStatus('ZZ0000000', '2027-02-02', today), 'valid');
+  assert.ok(isPassportDocument({ document_type_id: 'dt_passport', document_type_name: 'Passport' }));
   assert.ok(isPassportDocument({ document_type_id: 'dt_pixel_smart_passport' }));
+  assert.ok(isPassportDocument({ document_type_id: 'tenant-custom', document_type_name: 'Travel identity' },
+    [{ id: 'tenant-custom', code: 'PASSPORT_COPY' }]));
   assert.ok(!isPassportDocument({ document_type_id: 'dt_visa', document_type_name: 'Residence visa' }));
 });
 
@@ -128,4 +131,90 @@ test('a vault classification binds the signature to the matching employee and or
   saveBody.append('file', bytes);
   saveBody.append('review', JSON.stringify({ requestId: crypto.randomUUID(), documents: [{ ...reviewed, values: evidence }] }));
   assert.equal((await call('/save?employeeId=bob', saveBody)).status, 422);
+  saveBody.set('review', JSON.stringify({ requestId: crypto.randomUUID(), confirmVaultMatch: true, documents: [{ ...reviewed, values: evidence }] }));
+  assert.equal((await call('/save?vault=1&employeeId=bob', saveBody)).status, 422);
+});
+
+test('vault requires explicit approval and independent evidence, and later files recheck current identity', async () => {
+  const { createHash, createHmac } = await import('node:crypto');
+  const tenant = 'company_pixel_syntax';
+  const userId = 'synthetic-vault-reviewer';
+  const secret = 'synthetic-test-key-no-access-000000';
+  const env = { PIXEL_SMART_UPLOAD_ENABLED: 'true', PIXEL_SMART_UPLOAD_GEMINI_KEY: 'synthetic-unused',
+    PIXEL_SMART_UPLOAD_SIGNING_KEY: secret, R2_BUCKET: { put: async () => {
+      if (interrupt) { interrupt = false; throw new Error('synthetic interrupted write'); }
+      writes++;
+    } } };
+  const session = { tenantId: tenant, userId } as AuthSession;
+  let current = { ...alice };
+  let writes = 0;
+  let interrupt = false;
+  const saved = new Set<string>();
+  const db = {
+    from(table: string) {
+      assert.equal(table, 'employees');
+      const filters = new Map<string, unknown>();
+      const query = { select: () => query, eq: (key: string, value: unknown) => { filters.set(key, value); return query; },
+        maybeSingle: async () => ({ data: filters.get('id') === alice.id && filters.get('tenant_id') === tenant ? current : null }) };
+      return query;
+    },
+    async rpc(_name: string, args: Record<string, any>) {
+      if (args.p_preview) return { data: { ready: true } };
+      if (!saved.has(args.p_request)) {
+        saved.add(args.p_request);
+        const passport = args.p_documents.find((doc: { kind: string }) => doc.kind === 'passport');
+        if (passport) current = { ...current, passport_number: passport.number };
+      }
+      return { data: { employee: { id: alice.id } } };
+    },
+  } as unknown as SupabaseClient;
+  async function signed(kind: string, fields: Record<string, string>, scope: string, options: { proof?: boolean; expired?: boolean } = {}) {
+    const file = new File([`%PDF-1.7\n${kind} ${JSON.stringify(fields)}`], kind + '.pdf', { type: 'application/pdf' });
+    const digest = createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex');
+    const extraction = { kind, side: 'unspecified', fields: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, { value, confidence: 'high' }])) };
+    const expires = Date.now() + (options.expired ? -60_000 : 60_000);
+    const signature = createHmac('sha256', secret).update(JSON.stringify({ tenant, actor: userId, employeeId: scope, digest, extraction, expires })).digest('hex');
+    return { file, review: { digest, signature, extraction, expires, values: fields, evidenceOnly: options.proof } };
+  }
+  const demographics = { fullName: alice.full_name, dateOfBirth: alice.date_of_birth };
+  const proof = await signed('emirates_id', { ...demographics, emiratesId: evidence.emiratesId }, alice.id, { proof: true });
+  const wrongProof = await signed('emirates_id', { ...demographics, emiratesId: '784199000000002' }, alice.id, { proof: true });
+  const visa = await signed('visa', { ...demographics, number: 'VISA001' }, 'vault:');
+  const licence = await signed('driving_license', { ...demographics, number: 'DL001' }, 'vault:');
+  const wrongName = await signed('labour_card', { ...demographics, fullName: 'Synthetic Different Person', number: 'LC001' }, 'vault:');
+  const passport = await signed('passport', { ...demographics, passportNumber: 'ZX0000009' }, 'vault:');
+  const staleVisa = await signed('visa', { ...demographics, passportNumber: alice.passport_number, number: 'VISA002' }, 'vault:' + alice.id);
+  const expired = await signed('visa', { ...demographics, number: 'VISA003' }, 'vault:', { expired: true });
+  const call = (documents: (typeof visa)[], options: { action?: string; approve?: boolean; confirm?: boolean; employee?: string; requestId?: string } = {}) => {
+    const action = options.action || 'save';
+    const body = new FormData();
+    if (action === 'save') documents.forEach(doc => body.append('file', doc.file));
+    body.append('review', JSON.stringify({ requestId: options.requestId || crypto.randomUUID(), documents: documents.map(doc => doc.review),
+      confirmVaultMatch: options.approve ?? true, confirmPassportChange: options.confirm ?? false }));
+    const url = 'https://localhost' + smartEmployeePath + '/' + action + '?vault=1&employeeId=' + (options.employee || alice.id);
+    return smartEmployeeRequest(new Request(url, { method: 'POST', body }), env, db, session, false, true);
+  };
+  assert.equal((await call([visa, proof], { approve: false })).status, 422);
+  assert.equal((await call([visa], { action: 'review' })).status, 422);
+  assert.equal((await call([visa, wrongProof])).status, 422);
+  assert.equal((await call([wrongName, proof])).status, 422);
+  assert.equal((await call([visa, proof], { employee: 'different-tenant-employee' })).status, 404);
+  assert.equal((await call([passport])).status, 422);
+  assert.equal((await call([passport, proof])).status, 422);
+  assert.equal((await (await call([passport, proof], { action: 'review' })).json()).passportChange, true);
+  assert.equal((await (await call([expired, proof])).json()).code, 'REVIEW_EXPIRED');
+  assert.equal(writes, 0);
+  const renewalRequest = crypto.randomUUID();
+  interrupt = true;
+  assert.equal((await call([passport, proof], { confirm: true, requestId: renewalRequest })).status, 503);
+  assert.equal(saved.size, 0);
+  assert.equal((await call([passport, proof], { confirm: true, requestId: renewalRequest })).status, 201);
+  assert.equal((await call([passport, proof], { confirm: true, requestId: renewalRequest })).status, 201);
+  assert.equal(saved.size, 1);
+  assert.equal(current.passport_number, 'ZX0000009');
+  assert.equal((await (await call([staleVisa])).json()).code, 'REVIEW_REQUIRED');
+  // These reviews were issued before renewal and contain no stale passport reference.
+  assert.equal((await call([visa, proof])).status, 201);
+  assert.equal((await call([licence, proof])).status, 201);
+  assert.equal(saved.size, 3);
 });
