@@ -75,9 +75,10 @@ export function SmartVaultUpload({ onClose, onSaved }: { onClose: () => void; on
   }
 
   function addFiles(files: FileList) {
-    if (files.length + entries.length > maxDocuments) { setError('Select up to six files per batch.'); return; }
+    const selected = Array.from(files);
+    if (selected.length + entries.length > maxDocuments) { setError('Select up to six files per batch.'); return; }
     setError('');
-    setEntries(current => [...current, ...Array.from(files, file => {
+    setEntries(current => [...current, ...selected.map(file => {
       const valid = ['application/pdf', 'image/jpeg', 'image/png'].includes(file.type) && file.size > 0 && file.size <= maxDocumentBytes;
       return { id: crypto.randomUUID(), file, state: valid ? 'queued' as const : 'rejected' as const,
         message: valid ? undefined : 'Select a PDF, JPG or PNG up to 10 MB.' };
