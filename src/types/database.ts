@@ -492,9 +492,9 @@ export interface DbEmployeeMaster {
   full_name: string;
   username?: string;
   photo?: string;
-  nationality: string;
+  nationality: string | null;
   date_of_birth?: string;
-  gender: 'Male' | 'Female' | 'Other';
+  gender: 'Male' | 'Female' | 'Other' | null;
   personal_mobile?: string;
   company_mobile?: string;
   email?: string;

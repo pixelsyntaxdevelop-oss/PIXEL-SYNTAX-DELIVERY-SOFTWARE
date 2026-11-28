@@ -99,11 +99,11 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
   // Section 1: Personal Details
   const [manualMode, setManualMode] = useState(false);
   const [fullName, setFullName] = useState('');
-  const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
+  const [gender, setGender] = useState<'Male' | 'Female' | 'Other' | ''>('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [emiratesIdNumber, setEmiratesIdNumber] = useState('');
   const [personalMobile, setPersonalMobile] = useState('');
-  const [nationality, setNationality] = useState('Pakistan');
+  const [nationality, setNationality] = useState('');
   const [personalNumber, setPersonalNumber] = useState('');
   const [address, setAddress] = useState('');
   const [emergencyContactName, setEmergencyContactName] = useState('');
@@ -354,9 +354,9 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
         personal_mobile: trimmedMobile,
         company_mobile: personalNumber.trim() || trimmedMobile,
         emirates_id_number: trimmedEid,
-        nationality,
+        nationality: nationality || null,
         date_of_birth: dateOfBirth || undefined,
-        gender,
+        gender: gender || null,
         address: address.trim() || undefined,
         emergency_contact_name: emergencyContactName.trim() || undefined,
         emergency_contact_phone: emergencyContactNumber.trim() || undefined,
@@ -441,9 +441,9 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
     setFullName('');
     setPersonalMobile('');
     setEmiratesIdNumber('');
-    setNationality('Pakistan');
+    setNationality('');
     setDateOfBirth('');
-    setGender('Male');
+    setGender('');
     setPersonalNumber('');
     setAddress('');
     setEmergencyContactName('');
@@ -733,6 +733,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
                 onChange={(e) => setGender(e.target.value as any)}
                 className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
               >
+                <option value="">Unknown</option>
                 <option value="Male">Male</option>
                 <option value="Female">Female</option>
                 <option value="Other">Other</option>
@@ -790,14 +791,14 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
             {/* Nationality */}
             <div ref={nationalityRef} className="relative">
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Nationality <span className="text-red-500">*</span>
+                Nationality
               </label>
               <button
                 type="button"
                 onClick={() => setShowNationalityDropdown(!showNationalityDropdown)}
                 className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs text-slate-900 dark:text-white flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors"
               >
-                <span>{nationality}</span>
+                <span>{nationality || "Select nationality"}</span>
                 <ChevronDown className="w-3 h-3 text-slate-400" />
               </button>
 

@@ -108,7 +108,7 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [emiratesId, setEmiratesId] = useState('');
-  const [nationality, setNationality] = useState('Pakistan');
+  const [nationality, setNationality] = useState('');
   const [joiningDate, setJoiningDate] = useState('');
   const [employeeState, setEmployeeState] = useState('');
   const [branchId, setBranchId] = useState('b_dxb');
@@ -343,7 +343,7 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
         personal_mobile: trimmedMobile,
         company_mobile: trimmedMobile,
         emirates_id_number: trimmedEid,
-        nationality,
+        nationality: nationality || null,
         joining_date: joiningDate || null,
         state: employeeState || null,
         branch_id: branchId,
@@ -673,13 +673,14 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                    Nationality <span className="text-rose-500">*</span>
+                    Nationality
                   </label>
                   <select
                     value={nationality}
                     onChange={(e) => setNationality(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
                   >
+                    <option value="">Unknown</option>
                     {COMMON_NATIONALITIES.map((nat) => (
                       <option key={nat} value={nat}>
                         {nat}

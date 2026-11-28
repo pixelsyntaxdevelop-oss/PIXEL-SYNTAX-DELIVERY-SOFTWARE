@@ -1,7 +1,5 @@
 -- Apply only to the Pixel Syntax database after owner approval.
 alter table public.employees alter column joining_date drop not null;
-alter table public.entity_documents alter column document_number drop not null;
-alter table public.document_versions alter column document_number drop not null;
 alter table public.document_versions add column if not exists issue_date date;
 alter table public.document_versions add column if not exists expiry_date date;
 
@@ -55,6 +53,23 @@ declare
 begin
   if p_tenant <> 'company_pixel_syntax' or nullif(p_actor, '') is null then
     raise exception 'Invalid Pixel Syntax scope' using errcode = 'PX003';
+  end if;
+  -- The Worker verifies signed extraction and forwards its canonical values.
+  -- Reject disagreement at the database boundary as well.
+  if p_identity->>'fullName' is distinct from p_identity#>>'{evidence,fullName}'
+    or p_identity->>'emiratesId' is distinct from p_identity#>>'{evidence,emiratesId}'
+    or p_identity->>'passportNumber' is distinct from p_identity#>>'{evidence,passportNumber}'
+    or p_identity->>'dateOfBirth' is distinct from p_identity#>>'{evidence,dateOfBirth}'
+    or (employee_key is null and (nullif(btrim(p_details->>'fullName'), '') is null
+      or p_details->>'fullName' is distinct from p_identity#>>'{evidence,fullName}'
+      or (evidence_eis is null and evidence_pass is null and p_identity#>>'{evidence,dateOfBirth}' is null)))
+    or exists (select 1 from jsonb_array_elements(p_documents) as files(file)
+      where (file->>'kind' in ('emirates_id', 'emirates_id_back') and file->>'number' is not null
+        and file->>'number' is distinct from p_identity#>>'{evidence,emiratesId}')
+      or (file->>'kind' = 'passport' and file->>'number' is not null
+        and file->>'number' is distinct from p_identity#>>'{evidence,passportNumber}'))
+  then
+    raise exception 'Identity disagrees with verified document evidence' using errcode = 'PX007';
   end if;
   -- Serialize duplicate checks, renewal version selection and receipt creation.
   if not p_preview then

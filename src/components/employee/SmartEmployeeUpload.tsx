@@ -5,7 +5,7 @@ import { masterEmployeeService } from '../../services/masterEmployeeService';
 import { STANDARD_DESIGNATIONS } from '../../lib/designations';
 import type { DbEmployeeMaster } from '../../types/database';
 import {
-  dateFields, documentFields, documentKinds, employeeStates, extractedValues,
+  dateFields, documentFields, documentKinds, employeeStates, identityFields, reviewedExtractionValues, type IdentityField,
   maxDocumentBytes, maxDocuments, type Extraction, type Field, type Values,
 } from '../../lib/smartEmployeeDocuments';
 
@@ -13,7 +13,7 @@ const endpoint = '/api/erp/smart-employee-documents';
 const inputStyle = 'w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800';
 const primaryStyle = 'rounded bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50';
 const secondaryStyle = 'rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 disabled:opacity-50';
-const initialDetails = { fullName: '', designation: '', state: '', branchId: '', contractorType: '', vendorName: '', joiningDate: '', mobile: '' };
+const initialDetails = { designation: '', state: '', branchId: '', contractorType: '', vendorName: '', joiningDate: '', mobile: '' };
 type Options = {
   enabled: boolean;
   branches?: { id: string; name: string }[];
@@ -110,11 +110,8 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
           const result = await apiClient.upload<Omit<Review, 'values'>>(endpoint + '/extract' + suffix, body,
             uploaded => setProgress((index + uploaded) / next.length));
           if (result.data?.extraction) {
-            const review = { ...result.data, values: extractedValues(result.data.extraction) };
+            const review = { ...result.data, values: reviewedExtractionValues(result.data.extraction) };
             next[index] = { file: item.file, review };
-            if (!employeeId && review.values.fullName) {
-              setDetails(current => current.fullName ? current : { ...current, fullName: review.values.fullName || '' });
-            }
           } else {
             next[index] = { file: item.file, error: result.error || 'Could not read this document.' };
           }
@@ -133,7 +130,7 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
     setProgress(0);
     try {
       const body = new FormData();
-      body.append('review', JSON.stringify({ requestId, details, confirmPassportChange, documents: uploads.map(item => item.review) }));
+      body.append('review', JSON.stringify({ requestId, details: { ...details, fullName: verifiedName }, confirmPassportChange, documents: uploads.map(item => item.review) }));
       if (save) uploads.forEach(item => body.append('file', item.file));
       type SaveResult = { ready?: boolean; employee?: DbEmployeeMaster; passportChange?: boolean };
       const result = save
@@ -159,7 +156,8 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
   }
 
   const vendorRequired = options?.contractors?.find(option => option.name === details.contractorType)?.requires_vendor_company;
-  const detailsComplete = employeeId || (details.fullName && details.designation && details.state && details.branchId &&
+  const verifiedName = uploads.find(item => item.review?.values.fullName)?.review?.values.fullName;
+  const detailsComplete = employeeId || (verifiedName && details.designation && details.state && details.branchId &&
     details.contractorType && (!vendorRequired || details.vendorName.trim()));
   const allReviewed = uploads.length > 0 && uploads.every(item => item.review);
   const selectors = [
@@ -201,9 +199,6 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
               <input className={inputStyle} value={details.vendorName} disabled={busy} maxLength={100} onChange={event => updateDetail('vendorName', event.target.value)} />
             </label>}
           </div>
-          {uploads.some(item => item.review) && <label className="block max-w-sm space-y-1"><span className="font-medium">Full legal name</span>
-            <input className={inputStyle} value={details.fullName} disabled={busy} maxLength={150} onChange={event => updateDetail('fullName', event.target.value)} />
-          </label>}
           <details>
             <summary className="cursor-pointer font-medium">Advanced Details</summary>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -214,6 +209,9 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
             </div>
           </details>
         </>}
+        {uploads.some(item => item.review) && <p className="text-slate-600 dark:text-slate-400">
+          Identity fields come from the scans. To correct an identity value, upload a clearer original and read it again.
+        </p>}
         {uploads.map(({ file, review, error: fileError }, index) => (
           <div key={`${file.name}-${file.lastModified}-${index}`} className="space-y-2 rounded border border-slate-200 p-2.5 dark:border-slate-800">
             <div className="flex items-start justify-between gap-2">
@@ -241,9 +239,9 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
               {(Object.entries(documentFields) as [Field, string][]).filter(([field]) =>
                 field !== 'number' || !['emirates_id', 'passport'].includes(review.extraction.kind)).map(([field, label]) => {
                 const confidence = review.extraction.fields[field]?.confidence;
-                const readOnly = Boolean(employeeId && ['fullName', 'emiratesId', 'passportNumber', 'dateOfBirth'].includes(field));
+                const readOnly = identityFields.includes(field as IdentityField);
                 return <label key={field} className="space-y-1">
-                  <span className="block">{label} <span className="text-slate-500 dark:text-slate-400">· {confidence || 'Missing'}</span></span>
+                  <span className="block">{label} <span className="text-slate-500 dark:text-slate-400">· {readOnly && confidence === 'low' ? 'Rescan required' : confidence || 'Missing'}</span></span>
                   <input className={inputStyle} type={dateFields.includes(field) ? 'date' : 'text'} value={review.values[field] || ''} readOnly={readOnly}
                     disabled={busy} onChange={event => {
                       const value = event.target.value;

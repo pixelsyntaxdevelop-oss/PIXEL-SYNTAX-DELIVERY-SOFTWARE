@@ -19,6 +19,9 @@ export const documentFields = {
   expiryDate: 'Expiry date',
 } as const;
 
+export const identityFields = ['fullName', 'emiratesId', 'passportNumber', 'dateOfBirth'] as const;
+export type IdentityField = typeof identityFields[number];
+
 export const dateFields = ['dateOfBirth', 'issueDate', 'expiryDate'];
 export type Kind = keyof typeof documentKinds;
 export type Field = keyof typeof documentFields;
@@ -57,14 +60,22 @@ export function normalizeField(field: Field, raw: unknown): string {
 }
 
 export function identityMatchValue(field: string, value: string) {
-  return value.normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const normalized = value.normalize('NFKC').trim().toUpperCase();
+  if (field === 'emiratesId') return normalized.replace(/[\s-]/g, '');
+  return normalized.replace(/\s+/g, field === 'fullName' ? ' ' : '');
 }
 
 export function identityConflicts(documents: Values[]) {
-  return (['fullName', 'emiratesId', 'passportNumber', 'dateOfBirth'] as const).filter(field =>
+  return identityFields.filter(field =>
     new Set(documents.map(values => identityMatchValue(field, values[field] || '')).filter(Boolean)).size > 1);
 }
 
 export function extractedValues(extraction: Extraction): Values {
   return Object.fromEntries(Object.entries(extraction.fields).map(([key, field]) => [key, field.value]));
+}
+
+export function reviewedExtractionValues(extraction: Extraction): Values {
+  return Object.fromEntries(Object.entries(extraction.fields)
+    .filter(([field, value]) => !identityFields.includes(field as IdentityField) || value.confidence !== 'low')
+    .map(([field, value]) => [field, value.value]));
 }

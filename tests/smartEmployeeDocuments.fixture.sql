@@ -3,7 +3,8 @@
 create role anon;
 create role authenticated;
 create role service_role bypassrls;
-create table branches (id text primary key, tenant_id text, name text, is_active boolean);
+create table tenants (id text primary key, code text, name text, company_admin_email text, company_admin_name text);
+create table branches (id text primary key, tenant_id text, name text, is_active boolean, code text, city text);
 create table visa_contractor_types (id text primary key, tenant_id text, name text, is_active boolean, requires_vendor_company boolean);
 create table employees (
   id text primary key, tenant_id text not null, employee_code text not null, first_name text, last_name text, full_name text,

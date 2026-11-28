@@ -1,3 +1,4 @@
+import { manualEmployeeIdentity } from './server/manualEmployeeIdentity';
 import express, { Request, type Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
@@ -3001,7 +3002,7 @@ app.get('/api/employees', (req, res) => {
       designation: e.designation || 'Staff',
       email: e.email || '',
       phone: e.mobile_number || e.phone || '',
-      joiningDate: e.joining_date || e.created_at || new Date().toISOString().split('T')[0],
+      joiningDate: e.joining_date || null,
       salaryBase: Number(e.salary_base || 0),
       allowances: Number(e.allowances || 0),
       taxDeduction: 0,
@@ -4340,11 +4341,21 @@ app.get('/api/erp/master-employees/:id/photo-file', async (req, res) => {
 app.post('/api/erp/master-employees', async (req, res) => {
   const { tenantId } = extractTenantContext(req);
   const now = new Date().toISOString();
-  const raw = req.body;
+  const raw = req.body || {};
+  let identity: ReturnType<typeof manualEmployeeIdentity>;
+  try { identity = manualEmployeeIdentity(raw); }
+  catch (error) { return res.status(400).json({ error: (error as Error).message }); }
 
-  const eidNum = (raw.emirates_id_number || raw.uniqueId || '').trim();
-  const rawCode = (raw.employee_code || raw.empCode || '').trim();
-  const pNum = (raw.passport_number || raw.passportNo || '').trim();
+  const eidNum = identity.emirates_id_number || '';
+  const rawCode = String(raw.employee_code || raw.empCode || '').trim();
+  const suppliedName = String(raw.full_name || raw.fullName || '').trim();
+  const suppliedFirst = String(raw.first_name || raw.firstName || '').trim();
+  const suppliedLast = String(raw.last_name || raw.lastName || '').trim();
+  const fullName = suppliedName || [suppliedFirst, suppliedLast].filter(Boolean).join(' ');
+  if (!fullName) return res.status(400).json({ error: 'Full name is required.' });
+  const nameParts = fullName.split(/\s+/);
+  const firstName = suppliedFirst || nameParts[0];
+  const lastName = suppliedLast || nameParts.slice(1).join(' ') || firstName;
 
   // ATOMIC EMPLOYEE CODE ALLOCATION
   let code: string;
@@ -4400,9 +4411,6 @@ app.post('/api/erp/master-employees', async (req, res) => {
   }
 
   const id = `emp_${Date.now()}`;
-  const firstName = raw.first_name || raw.firstName || 'Employee';
-  const lastName = raw.last_name || raw.lastName || 'Staff';
-  const fullName = raw.full_name || raw.fullName || `${firstName} ${lastName}`.trim();
   const initialStatus = raw.current_status || raw.workStatus || 'Active';
 
   const visaContractorType = raw.visa_contractor_type || raw.visaContractorType || 'Allied DXB';
@@ -4423,25 +4431,13 @@ app.post('/api/erp/master-employees', async (req, res) => {
     full_name: fullName,
     photo: raw.photo && !String(raw.photo).includes('unsplash.com') ? raw.photo : undefined,
     photo_document_id: raw.photo_document_id || (raw.photo && String(raw.photo).startsWith('doc_') ? raw.photo : undefined),
-    nationality: raw.nationality || 'Pakistan',
-    date_of_birth: raw.date_of_birth || raw.dob || '1995-01-01',
-    gender: raw.gender || 'Male',
-    personal_mobile: raw.personal_mobile || raw.mobile || raw.personalPhone || raw.workPhone || raw.phone || '0500000000',
-    company_mobile: raw.company_mobile || raw.mobile || raw.workPhone || raw.personalPhone || raw.phone || '0500000000',
+    ...identity,
+    personal_mobile: raw.personal_mobile || raw.mobile || raw.personalPhone || raw.workPhone || raw.phone || null,
+    company_mobile: raw.company_mobile || raw.mobile || raw.workPhone || raw.personalPhone || raw.phone || null,
     email: raw.email && String(raw.email).trim() ? String(raw.email).trim() : undefined,
-    passport_number: raw.passport_number || raw.passportNo || 'P0000000',
-    passport_expiry: raw.passport_expiry || raw.passportExpiry || '2028-12-31',
-    passport_status: raw.passport_status || raw.passportStatus || 'With Company',
-    passport_handler: raw.passport_handler || raw.passportHandler || 'HR Safe',
-    passport_location: raw.passport_location || raw.passportLocation || 'Dubai Office Safe',
-    passport_receive_date: raw.passport_receive_date || raw.passportReceiveDate || now.split('T')[0],
-    emirates_id_number: raw.emirates_id_number || raw.uniqueId || `784${Date.now()}`,
-    emirates_id_expiry: raw.emirates_id_expiry || '2028-12-31',
-    visa_number: raw.visa_number || `201/${new Date().getFullYear()}/${Date.now().toString().slice(-5)}`,
-    visa_expiry: raw.visa_expiry || '2028-12-31',
-    driving_license_number: raw.driving_license_number || `DXB-DL-${Date.now().toString().slice(-5)}`,
-    driving_license_expiry: raw.driving_license_expiry || '2028-12-31',
-    joining_date: raw.joining_date || raw.joiningDate || null,
+    passport_status: raw.passport_status || raw.passportStatus || 'With Rider',
+    passport_handler: raw.passport_handler || raw.passportHandler || null,
+    passport_location: raw.passport_location || raw.passportLocation || null,
     employment_type: raw.employment_type || 'FULL_TIME',
     job_title: raw.job_title || raw.designation || 'Bike Rider',
     designation: raw.designation || 'Bike Rider',
@@ -4474,6 +4470,49 @@ app.post('/api/erp/master-employees', async (req, res) => {
     updated_at: now,
     updated_by: currentServerSessionUser.fullName,
   };
+
+  // Persist to Supabase Postgres if client is available
+  const sbClient = getSupabaseClient();
+  if (sbClient) {
+    try {
+      const { error } = await sbClient.from('employees').insert([{
+        id,
+        employee_id: newEmp.employee_id,
+        employee_code: newEmp.employee_code,
+        tenant_id: newEmp.tenant_id,
+        state: newEmp.state,
+        branch_id: newEmp.branch_id,
+        department_id: newEmp.department_id,
+        first_name: newEmp.first_name,
+        middle_name: newEmp.middle_name,
+        last_name: newEmp.last_name,
+        full_name: newEmp.full_name,
+        personal_mobile: newEmp.personal_mobile,
+        company_mobile: newEmp.company_mobile,
+        email: newEmp.email,
+        ...identity,
+        passport_status: newEmp.passport_status,
+        passport_handler: newEmp.passport_handler,
+        passport_location: newEmp.passport_location,
+        designation: newEmp.designation,
+        job_title: newEmp.job_title,
+        contractor_id: newEmp.contractor_id,
+        contractor: newEmp.contractor,
+        current_status: newEmp.current_status,
+        status_reason: newEmp.status_reason,
+        status_effective_date: newEmp.status_effective_date,
+        basic_salary: newEmp.basic_salary,
+        notes: newEmp.notes,
+        created_at: newEmp.created_at,
+        created_by: newEmp.created_by,
+        updated_at: newEmp.updated_at,
+        updated_by: newEmp.updated_by,
+      }]);
+      if (error) return res.status(error.code === '23505' ? 409 : 503).json({ error: 'The employee could not be saved.' });
+    } catch {
+      return res.status(503).json({ error: 'Employee storage is unavailable.' });
+    }
+  }
 
   db.masterEmployees.unshift(newEmp);
 
@@ -4563,52 +4602,6 @@ app.post('/api/erp/master-employees', async (req, res) => {
       performed_by_role: currentServerSessionUser.role,
       created_at: now,
     });
-  }
-
-  // Persist to Supabase Postgres if client is available
-  const sbClient = getSupabaseClient();
-  if (sbClient) {
-    try {
-      await sbClient.from('employees').insert([{
-        id,
-        employee_id: newEmp.employee_id,
-        employee_code: newEmp.employee_code,
-        tenant_id: newEmp.tenant_id,
-        state: newEmp.state,
-        branch_id: newEmp.branch_id,
-        department_id: newEmp.department_id,
-        first_name: newEmp.first_name,
-        middle_name: newEmp.middle_name,
-        last_name: newEmp.last_name,
-        full_name: newEmp.full_name,
-        personal_mobile: newEmp.personal_mobile,
-        company_mobile: newEmp.company_mobile,
-        email: newEmp.email,
-        nationality: newEmp.nationality,
-        date_of_birth: newEmp.date_of_birth,
-        gender: newEmp.gender,
-        emirates_id_number: newEmp.emirates_id_number,
-        emirates_id_expiry: newEmp.emirates_id_expiry,
-        passport_number: newEmp.passport_number,
-        passport_expiry: newEmp.passport_expiry,
-        joining_date: newEmp.joining_date,
-        designation: newEmp.designation,
-        job_title: newEmp.job_title,
-        contractor_id: newEmp.contractor_id,
-        contractor: newEmp.contractor,
-        current_status: newEmp.current_status,
-        status_reason: newEmp.status_reason,
-        status_effective_date: newEmp.status_effective_date,
-        basic_salary: newEmp.basic_salary,
-        notes: newEmp.notes,
-        created_at: newEmp.created_at,
-        created_by: newEmp.created_by,
-        updated_at: newEmp.updated_at,
-        updated_by: newEmp.updated_by,
-      }]);
-    } catch (sbErr) {
-      console.error('Supabase employee insert error (safely logged):', sbErr);
-    }
   }
 
   res.status(201).json(newEmp);
@@ -4951,7 +4944,7 @@ app.post('/api/erp/master-employees/bulk-import', async (req, res) => {
         }
       }
 
-      const joiningDate = cleanDateForPg(raw.joining_date || raw.joiningDate) || now.split('T')[0];
+      const joiningDate = cleanDateForPg(raw.joining_date || raw.joiningDate);
       const passportExpiry = cleanDateForPg(raw.passport_expiry || raw.passportExpiry || raw.passport_expiry_date);
       const emiratesIdExpiry = cleanDateForPg(raw.emirates_id_expiry || raw.emiratesIdExpiry);
       const dateOfBirth = cleanDateForPg(raw.date_of_birth || raw.dob);
@@ -5025,9 +5018,9 @@ app.post('/api/erp/master-employees/bulk-import', async (req, res) => {
         personal_mobile: mobile || null,
         company_mobile: companyMobile || mobile || null,
         email: raw.email || `${code.toLowerCase().replace(/[^a-z0-9]/g, '')}@pixelsyntax.store`,
-        nationality: raw.nationality || 'Pakistan',
+        nationality: raw.nationality || null,
         date_of_birth: dateOfBirth,
-        gender: raw.gender || 'Male',
+        gender: raw.gender || null,
         passport_number: passport || null,
         passport_expiry: passportExpiry,
         passport_status: 'With Company',
@@ -10157,7 +10150,8 @@ app.post('/api/erp/payroll/final-settlements/calculate', (req, res) => {
     return res.status(404).json({ error: 'Employee record not found' });
   }
 
-  const joinDate = new Date(emp.joining_date || '2024-01-01');
+  if (!emp.joining_date) return res.status(422).json({ error: 'Enter the employee joining date before calculating final settlement.' });
+  const joinDate = new Date(emp.joining_date);
   const exDate = new Date(exit_date || new Date().toISOString().substring(0, 10));
   const diffDays = Math.max(1, Math.ceil((exDate.getTime() - joinDate.getTime()) / (1000 * 60 * 60 * 24)));
   const tenureYears = Number((diffDays / 365.25).toFixed(2));
@@ -10208,7 +10202,7 @@ app.post('/api/erp/payroll/final-settlements/calculate', (req, res) => {
     employee_name: emp.full_name,
     exit_date: exit_date || new Date().toISOString().substring(0, 10),
     exit_type: exit_type || 'Resignation',
-    joining_date: emp.joining_date || '2024-01-01',
+    joining_date: emp.joining_date,
     total_tenure_years: tenureYears,
     total_tenure_days: diffDays,
     prorated_last_month_salary: proratedSalary,

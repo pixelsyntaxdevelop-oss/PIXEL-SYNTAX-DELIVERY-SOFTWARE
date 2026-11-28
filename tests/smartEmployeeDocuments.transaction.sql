@@ -1,8 +1,14 @@
 begin;
-insert into branches values ('branch_main', 'company_pixel_syntax', 'Main', true), ('branch_other', 'different_tenant', 'Other', true);
-insert into document_types values ('dt_passport', 'company_pixel_syntax', 'PASSPORT', 'Passport', 'EMPLOYEE', 'EMPLOYEE', true, true);
-insert into employees (id, tenant_id, employee_code, full_name, emirates_id_number, is_archived)
-values ('emp_other', 'different_tenant', 'ALL0001', 'Synthetic Different Tenant', '784199000000001', false);
+insert into tenants (id, code, name, company_admin_email, company_admin_name) values
+  ('company_pixel_syntax', 'PIXEL', 'Synthetic Pixel', 'pixel@example.invalid', 'Synthetic Reviewer'),
+  ('different_tenant', 'OTHER', 'Synthetic Other', 'other@example.invalid', 'Synthetic Reviewer');
+insert into branches (id, tenant_id, name, is_active, code, city) values
+  ('branch_main', 'company_pixel_syntax', 'Main', true, 'MAIN', 'Dubai'),
+  ('branch_other', 'different_tenant', 'Other', true, 'OTHER', 'Dubai');
+insert into document_types (id, tenant_id, code, name, entity_type, category, is_mandatory, is_active)
+values ('dt_passport', 'company_pixel_syntax', 'PASSPORT', 'Passport', 'EMPLOYEE', 'EMPLOYEE', true, true);
+insert into employees (id, tenant_id, employee_code, first_name, last_name, full_name, emirates_id_number, is_archived)
+values ('emp_other', 'different_tenant', 'ALL0001', 'Synthetic', 'Tenant', 'Synthetic Different Tenant', '784199000000001', false);
 
 set local role service_role;
 do $$
@@ -11,7 +17,8 @@ declare
   actor constant text := 'synthetic-reviewer';
   request_id constant uuid := '11111111-1111-4111-8111-111111111111';
   details constant jsonb := '{"fullName":"Synthetic Alice Example","branchId":"branch_main","state":"Dubai","designation":"Driver","contractorType":"Own","joiningDate":""}';
-  person constant jsonb := '{"emiratesId":"784199000000001","passportNumber":"ZX0000000","dateOfBirth":"1990-01-01"}';
+  verified constant jsonb := '{"fullName":"Synthetic Alice Example","emiratesId":"784199000000001","passportNumber":"ZX0000000","dateOfBirth":"1990-01-01"}';
+  person constant jsonb := verified || jsonb_build_object('evidence', verified);
   files constant jsonb := '[
     {"kind":"passport","number":"ZX0000000","issue_date":"2025-01-01","expiry_date":"2030-01-01","file_name":"test-passport.pdf","mime_type":"application/pdf","file_size":20,"storage_path":"synthetic/passport","checksum":"passport-batch-1"},
     {"kind":"emirates_id","number":"784199000000001","expiry_date":"2030-03-01","file_name":"test-id.png","mime_type":"image/png","file_size":20,"storage_path":"synthetic/id","checksum":"id-batch-1"},
@@ -32,6 +39,18 @@ begin
   end;
   assert not exists (select 1 from employees where tenant_id = tenant);
   assert not exists (select 1 from entity_documents where tenant_id = tenant);
+  begin
+    perform public.pixel_smart_employee_documents(tenant, actor, null, request_id, 'fingerprint-1',
+      person || '{"passportNumber":"ZX0000009"}'::jsonb, details, files, false, '{}');
+    raise exception 'Conflicting caller value should be rejected';
+  exception when sqlstate 'PX007' then null;
+  end;
+  begin
+    perform public.pixel_smart_employee_documents(tenant, actor, null, request_id, 'fingerprint-1', person, details,
+      jsonb_set(files, '{0,number}', '"ZX0000009"'), false, '{}');
+    raise exception 'A conflicting document number should be rejected';
+  exception when sqlstate 'PX007' then null;
+  end;
   result := public.pixel_smart_employee_documents(tenant, actor, null, request_id, 'fingerprint-1', person, details, files, false, '{}');
   employee_id := result#>>'{employee,id}';
   assert employee_id is not null;
@@ -53,7 +72,7 @@ begin
     raise exception 'Cross-tenant employee should be rejected';
   exception when sqlstate 'PX002' then null;
   end;
-  previous_identity := person || jsonb_build_object('fullName', 'Synthetic Alice Example');
+  previous_identity := verified;
   result := public.pixel_smart_employee_documents(tenant, actor, employee_id, gen_random_uuid(), 'renew', person, '{}', renewal, false, previous_identity);
   assert result#>>'{employee,passport_expiry}' = '2031-01-01';
   assert exists (select 1 from document_versions where tenant_id = tenant and expiry_date = '2030-01-01' and not is_current);

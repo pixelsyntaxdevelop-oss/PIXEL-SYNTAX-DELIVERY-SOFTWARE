@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthSession } from '../worker';
 import {
-  documentFields, employeeStates, extractedValues, identityConflicts, identityMatchValue,
+  documentFields, employeeStates, extractedValues, identityConflicts, identityFields, identityMatchValue, reviewedExtractionValues,
   maxDocumentBytes, maxDocuments, normalizeField, type Extraction, type Field, type Values,
 } from '../src/lib/smartEmployeeDocuments';
 import { extractEmployeeDocument, readSmartFile } from './smartEmployeeExtraction';
@@ -66,7 +66,7 @@ export function verifyDocumentIdentity(originals: Values[], employee?: Values, a
     (['emiratesId', 'passportNumber'] as const).some(field => left[field] && right[field] &&
       identityMatchValue(field, left[field]) === identityMatchValue(field, right[field])) ||
     (left.fullName && right.fullName && identityMatchValue('fullName', left.fullName) === identityMatchValue('fullName', right.fullName) &&
-      (!employee || (left.dateOfBirth && left.dateOfBirth === right.dateOfBirth)));
+      (left.dateOfBirth && left.dateOfBirth === right.dateOfBirth));
   const joined = new Set([0]);
   for (const current of joined) {
     participants.forEach((candidate, index) => {
@@ -99,7 +99,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   if (employeeId ? !canEdit : !canCreate) return reply({ error: 'Employee and document permissions are required.' }, 403);
   const apiKey = env.PIXEL_SMART_UPLOAD_GEMINI_KEY;
   const secret = env.PIXEL_SMART_UPLOAD_SIGNING_KEY;
-  const model = env.PIXEL_SMART_UPLOAD_GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = env.PIXEL_SMART_UPLOAD_GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const enabled = env.PIXEL_SMART_UPLOAD_ENABLED === 'true' && apiKey && typeof secret === 'string' &&
     secret.length >= 32 && /^gemini-[a-z0-9.-]+$/.test(model);
   if (pathname === smartEmployeePath && request.method === 'GET') {
@@ -200,17 +200,25 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
         throw new Error('Document review expired or changed. Run extraction again.');
       }
       const values = validateValues(review.values);
-      const original = extractedValues(review.extraction);
-      for (const field of ['fullName', 'emiratesId', 'passportNumber', 'dateOfBirth'] as const) {
-        if (employeeId && values[field] && identityMatchValue(field, values[field]) !== identityMatchValue(field, original[field] || '')) {
-          throw new Error('Identity fields on an existing employee must match the extracted evidence.');
+      const verified = reviewedExtractionValues(review.extraction);
+      for (const field of identityFields) {
+        const submitted = values[field];
+        const original = verified[field];
+        if (submitted && (!original || identityMatchValue(field, submitted) !== identityMatchValue(field, original))) {
+          throw new Error(`${documentFields[field]} conflicts with verified document evidence. Upload a clearer scan and run extraction again.`);
         }
+        // Blanks or harmless formatting changes cannot remove or alter signed evidence.
+        if (original) values[field] = original;
+        else delete values[field];
       }
       documents.push({ ...input, digest, evidenceOnly: Boolean(employeeId && review.evidenceOnly === true), extraction: review.extraction, signature: review.signature, expires: review.expires, values });
     }
     if (new Set(documents.map(doc => doc.digest)).size !== documents.length) throw new Error('Remove duplicate files.');
-    const evidence = documents.map(doc => Object.fromEntries(Object.entries(doc.extraction.fields)
-      .filter(([, value]) => value.confidence !== 'low').map(([field, value]) => [field, value.value])));
+    const conflictingEvidence = identityConflicts(documents.map(doc => extractedValues(doc.extraction)));
+    if (conflictingEvidence.length) {
+      throw new Error(`Conflicting ${conflictingEvidence.map(field => documentFields[field].toLowerCase()).join(', ')}. Upload clearer scans before saving.`);
+    }
+    const evidence = documents.map(doc => reviewedExtractionValues(doc.extraction));
     if (documents.every(doc => doc.evidenceOnly)) throw new Error('Select at least one document to save.');
     const passportEvidence = evidence[documents.findIndex(doc => !doc.evidenceOnly && doc.extraction.kind === 'passport')];
     verifyDocumentIdentity(evidence, employeeIdentity, Boolean(passportEvidence?.passportNumber));
@@ -219,11 +227,22 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
     if (passportChange && action === 'save' && raw.confirmPassportChange !== true) {
       throw new Error('Confirm the proposed passport number change before saving.');
     }
-    evidenceIdentity = Object.assign({}, ...evidence.map(values => Object.fromEntries(
-      Object.entries(values).filter(([field]) => ['emiratesId', 'passportNumber', 'dateOfBirth', 'fullName'].includes(field)))));
-    const corrected = documents.map(doc => doc.values);
-    if (identityConflicts(corrected).length) throw new Error('Resolve conflicting identity fields before saving.');
-    const fullName = normalizeField('fullName', raw.details?.fullName);
+    evidenceIdentity = {};
+    for (const field of identityFields) {
+      const value = evidence.find(values => values[field])?.[field];
+      if (value) evidenceIdentity[field] = value;
+    }
+    if (!employeeId) {
+      const submittedName = normalizeField('fullName', raw.details?.fullName);
+      if (!evidenceIdentity.fullName || !submittedName ||
+          identityMatchValue('fullName', submittedName) !== identityMatchValue('fullName', evidenceIdentity.fullName)) {
+        throw new Error('Full legal name must match verified document evidence. Upload a clearer scan and run extraction again.');
+      }
+    }
+    if (!employeeId && !evidenceIdentity.emiratesId && !evidenceIdentity.passportNumber && !evidenceIdentity.dateOfBirth) {
+      throw new Error('Include a readable Emirates ID, passport number or date of birth for duplicate checks.');
+    }
+    const fullName = employeeId ? '' : evidenceIdentity.fullName || '';
     const branchId = text(raw.details?.branchId);
     const state = text(raw.details?.state);
     const designation = text(raw.details?.designation);
@@ -257,9 +276,9 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
       storage_path: `documents/${tenant}/employees/smart/${hash(session.userId).slice(0, 24)}/${requestId}/${index}-${doc.digest}`,
     });
   }
-  const identity = Object.assign({}, ...documents.map(doc => Object.fromEntries(Object.entries(doc.values).filter(([key]) =>
-    ['emiratesId', 'passportNumber', 'dateOfBirth', 'gender', 'nationality'].includes(key)))));
-  const databaseIdentity = { ...identity, evidence: evidenceIdentity };
+  const attributes = Object.assign({}, ...documents.map(doc => Object.fromEntries(Object.entries(doc.values)
+    .filter(([field]) => field === 'gender' || field === 'nationality'))));
+  const databaseIdentity = { ...attributes, ...evidenceIdentity, evidence: evidenceIdentity };
   const fingerprint = hash(JSON.stringify({ employeeId, details, databaseIdentity, metadata }));
   if (action === 'save') {
     if (!env.R2_BUCKET) return reply({ error: 'Private document storage is unavailable.' }, 503);
@@ -282,6 +301,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
       PX002: ['Employee details changed. Reopen the profile and run extraction again.', 409],
       PX003: ['Employee reference data or document types need attention. Check the selected branch and contractor.', 422],
       PX004: ['This upload reference was already used with different details. Start a new upload.', 409],
+      PX007: ['The proposed identity does not match verified document evidence.', 422],
       PX006: ['This file is already in the document history.', 409],
       PX005: ['Multiple existing records match a document type. Resolve them in the document vault first.', 409],
     };
