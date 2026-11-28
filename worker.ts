@@ -14,6 +14,8 @@
  */
 
 import crypto from 'node:crypto';
+import { loadMissingEmployeeDocuments } from './server/documentCompliance';
+import { dubaiDate } from './src/lib/documentCompliance';
 import { manualEmployeeIdentity } from './server/manualEmployeeIdentity';
 import { smartEmployeePath, smartEmployeeRequest } from './server/smartEmployeeRoutes';
 import { Buffer } from 'node:buffer';
@@ -1580,7 +1582,7 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
 
   const supabase = getWorkerSupabaseClient(env);
   if (!supabase) return jsonResponse({ error: 'Database unavailable' }, 503);
-  const isPrivateRead = request.method === 'GET' && cleanPath.startsWith(readPrefix);
+  const isPrivateRead = request.method === 'GET' && (cleanPath.startsWith(readPrefix) || versionHistoryMatch || cleanPath === '/api/erp/documents' || isScopedExpiry);
   let session: AuthSession | null;
   if (isPrivateRead) {
     const auth = await authorizePixelDocumentSession(request, supabase);
@@ -1670,8 +1672,8 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
     if (error || !company) return jsonResponse({ error: 'Company not found' }, 404);
     return jsonResponse([{ id: company.id, entityId: company.id, name: company.name, code: company.code, type: 'Company' }]);
   }
-  const today = new Date().toISOString().slice(0,10);
-  const dateIn = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0,10);
+  const today = dubaiDate();
+  const dateIn = (days: number) => dubaiDate(new Date(Date.now() + days * 86400000));
   if (isScopedExpiry) {
     const kind = url.searchParams.get('entityType')!;
     const base = () => supabase.from('entity_documents').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId).eq('is_archived', false).eq('entity_type', kind);
@@ -3523,8 +3525,7 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
 
       const passportData = await getEmployeePassport360(emp.id, emp.employee_code, tenantId, supabase);
       if (passportData.passportCustody) {
-        emp.passport_number = passportData.passportCustody.passport_number || emp.passport_number;
-        emp.passport_expiry = passportData.passportCustody.passport_expiry || emp.passport_expiry;
+        // Keep verified digital fields on the employee master independent of the physical copy in custody.
         emp.passport_location = passportData.passportCustody.current_location || emp.passport_location;
         emp.passport_handler = passportData.passportCustody.current_handler || emp.passport_handler;
         emp.passport_status =
@@ -6138,7 +6139,23 @@ export default {
     // 3. API Route Handling (Guaranteed to execute BEFORE static assets)
     // CRITICAL: All /api/* routes MUST terminate in this block and are NEVER passed to env.ASSETS
     if (cleanPath.startsWith('/api/') || cleanPath === '/api') {
-      if (request.method === 'GET' && cleanPath.startsWith('/api/erp/storage/read-url/')) {
+      if (request.method === 'GET' && cleanPath === '/api/erp/documents/missing-employees') {
+        const db = getWorkerSupabaseClient(env);
+        if (!db) return jsonResponse({ error: 'Database unavailable' }, 503);
+        const auth = await authorizePixelDocumentSession(request, db);
+        if (auth instanceof Response) return auth;
+        if (!auth.allowedEmployeeModule || !auth.allowedDocumentModule || !auth.permissions?.documents?.read || !auth.permissions?.riders?.read) {
+          return jsonResponse({ error: 'Employee and document read permissions are required.' }, 403);
+        }
+        try {
+          return jsonResponse(await loadMissingEmployeeDocuments(db, auth.session.tenantId, url.searchParams), 200, { 'Cache-Control': 'private, no-store' });
+        } catch {
+          return jsonResponse({ error: 'Missing document report is unavailable.' }, 503);
+        }
+      }
+      if (request.method === 'GET' && (cleanPath.startsWith('/api/erp/storage/read-url/') ||
+          cleanPath === '/api/erp/documents' || /^\/api\/erp\/documents\/[^/]+\/(versions|activity)$/.test(cleanPath) ||
+          (cleanPath === '/api/erp/documents/expiry-dashboard' && ['Company', 'Employee', 'Vehicle'].includes(url.searchParams.get('entityType') || '')))) {
         return (await handleEmployeeDocumentWorkerRoutes(request, env, cleanPath))!;
       }
       if (cleanPath === smartEmployeePath || cleanPath.startsWith(smartEmployeePath + '/')) {

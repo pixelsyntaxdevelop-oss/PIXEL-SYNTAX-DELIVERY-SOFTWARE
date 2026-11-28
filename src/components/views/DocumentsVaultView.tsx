@@ -1,3 +1,5 @@
+import { SmartVaultUpload } from '../documents/SmartVaultUpload';
+import { MissingEmployeeDocuments } from '../documents/MissingEmployeeDocuments';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ShieldCheck,
@@ -79,6 +81,10 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
   // Selected Documents for Bulk Operations
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [downloadingZip, setDownloadingZip] = useState(false);
+
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [missingOpen, setMissingOpen] = useState(false);
+  const [reportRevision, setReportRevision] = useState(0);
 
   // Modals
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -274,7 +280,13 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {entityType === 'Employee' && <>
+            <button type="button" aria-expanded={smartOpen} onClick={() => setSmartOpen(open => !open)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold dark:border-slate-700">Smart bulk upload</button>
+            <button type="button" aria-expanded={missingOpen} onClick={() => setMissingOpen(open => !open)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold dark:border-slate-700">Missing documents</button>
+          </>}
           <button
             id="btn-toggle-r2-storage"
             onClick={() => setShowStorageDiagnostics(!showStorageDiagnostics)}
@@ -326,6 +338,11 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
           </button>;
         })}
       </div>
+      {smartOpen && <div hidden={entityType !== 'Employee'}><SmartVaultUpload onClose={() => setSmartOpen(false)} onSaved={() => {
+        void loadVaultData();
+        setReportRevision(v => v + 1);
+      }} /></div>}
+      {entityType === 'Employee' && missingOpen && <MissingEmployeeDocuments onClose={() => setMissingOpen(false)} revision={reportRevision} />}
       {/* Cloudflare R2 Storage Diagnostics & Monitor */}
       {showStorageDiagnostics && (
         <StorageDiagnosticsCard onRefresh={loadVaultData} className="animate-in fade-in duration-200" />
@@ -755,6 +772,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
         mode={uploadMode}
         onClose={() => setIsUploadOpen(false)}
         onSuccess={() => {
+          setReportRevision(v => v + 1);
           setFeedback('Document vaulted and synced with operational records');
           setTimeout(() => setFeedback(null), 3000);
           loadVaultData();
@@ -799,6 +817,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
         onClose={() => setIsBulkUploadOpen(false)}
         onSuccess={() => {
           setIsBulkUploadOpen(false);
+          setReportRevision(v => v + 1);
           setFeedback('Documents uploaded successfully');
           setTimeout(() => setFeedback(null), 4000);
           loadVaultData();

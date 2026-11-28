@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { tenantRows } from './tenantPagination';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthSession } from '../worker';
 import {
@@ -79,6 +80,44 @@ export function verifyDocumentIdentity(originals: Values[], employee?: Values, a
   }
 }
 
+export function verifiedVaultEmployee(evidence: Values, employees: { id: string; full_name: string; employee_code: string;
+  emirates_id_number?: string; passport_number?: string; date_of_birth?: string }[]) {
+  const matches = employees.filter(employee =>
+    (evidence.emiratesId && identityMatchValue('emiratesId', employee.emirates_id_number || '') ===
+      identityMatchValue('emiratesId', evidence.emiratesId)) ||
+    (evidence.passportNumber && identityMatchValue('passportNumber', employee.passport_number || '') ===
+      identityMatchValue('passportNumber', evidence.passportNumber)));
+  const unique = [...new Map(matches.map(employee => [employee.id, employee])).values()];
+  if (unique.length !== 1) throw new Error(unique.length ? 'More than one employee matches. Review this file manually.' :
+    'No employee matches a verified Emirates ID or passport number.');
+  const employee = unique[0];
+  verifyDocumentIdentity([evidence], {
+    fullName: employee.full_name, emiratesId: employee.emirates_id_number,
+    passportNumber: employee.passport_number, dateOfBirth: employee.date_of_birth,
+  });
+  return { id: employee.id, name: employee.full_name, code: employee.employee_code };
+}
+
+async function matchVaultDocument(db: SupabaseClient, tenant: string, extraction: Extraction) {
+  const evidence = reviewedExtractionValues(extraction);
+  if (!evidence.emiratesId && !evidence.passportNumber) {
+    throw new Error('A readable Emirates ID or passport number is required to match an employee.');
+  }
+  if ((extraction.kind === 'emirates_id' && !evidence.emiratesId) ||
+      (extraction.kind === 'passport' && !evidence.passportNumber)) {
+    throw new Error('The primary document number is unreadable. Upload a clearer original.');
+  }
+  validateValues(evidence);
+  let employees;
+  try {
+    employees = await tenantRows(db, 'employees', tenant,
+      'id,full_name,employee_code,emirates_id_number,passport_number,date_of_birth', q => q.eq('is_archived', false));
+  } catch {
+    return { unavailable: true } as const;
+  }
+  return { employee: verifiedVaultEmployee(evidence, employees) } as const;
+}
+
 type Review = { extraction: Extraction; signature: string; expires: number; values: Values; evidenceOnly?: boolean };
 
 async function getOptions(db: SupabaseClient, tenant: string) {
@@ -96,7 +135,8 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   const url = new URL(request.url);
   const employeeId = url.searchParams.get('employeeId') || '';
   const pathname = url.pathname.replace(/\/+$/, '');
-  if (employeeId ? !canEdit : !canCreate) return reply({ error: 'Employee and document permissions are required.' }, 403);
+  const vault = url.searchParams.get('vault') === '1';
+  if (employeeId || vault ? !canEdit : !canCreate) return reply({ error: 'Employee and document permissions are required.' }, 403);
   const apiKey = env.PIXEL_SMART_UPLOAD_GEMINI_KEY;
   const secret = env.PIXEL_SMART_UPLOAD_SIGNING_KEY;
   const model = env.PIXEL_SMART_UPLOAD_GEMINI_MODEL || 'gemini-3.5-flash-lite';
@@ -105,7 +145,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   if (pathname === smartEmployeePath && request.method === 'GET') {
     if (!enabled) return reply({ enabled: false });
     try {
-      return reply({ enabled: true, ...(employeeId ? {} : await getOptions(db, session.tenantId)) });
+      return reply({ enabled: true, ...(employeeId || vault ? {} : await getOptions(db, session.tenantId)) });
     } catch {
       return reply({ error: 'Employee reference data is unavailable.' }, 503);
     }
@@ -114,6 +154,7 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
   if (!enabled) return reply({ error: 'Smart Upload is awaiting administrator configuration.' }, 503);
   const action = pathname.slice(smartEmployeePath.length + 1);
   if (!['extract', 'review', 'save'].includes(action)) return reply({ error: 'Unknown operation.' }, 404);
+  if (vault && (employeeId || action !== 'extract')) return reply({ error: 'Invalid vault operation.' }, 400);
   if (employeeId && !/^[A-Za-z0-9_-]{1,64}$/.test(employeeId)) return reply({ error: 'Employee not found.' }, 404);
   const tenant = session.tenantId;
   let employeeIdentity: Values | undefined;
@@ -162,18 +203,35 @@ export async function smartEmployeeRequest(request: Request, env: any, db: Supab
     let input: Awaited<ReturnType<typeof readSmartFile>>;
     try { input = await readSmartFile(form.get('file')); }
     catch (error) { return reply({ error: (error as Error).message }, 400); }
+    const digest = hash(input.bytes);
+    if (vault) {
+      const { data, error } = await db.from('document_files').select('id')
+        .eq('tenant_id', tenant).eq('checksum', digest).limit(1);
+      if (error) return reply({ error: 'Duplicate verification is unavailable.' }, 503);
+      if (data?.length) return reply({ error: 'This original is already registered in the vault.' }, 409);
+    }
+    let extraction: Extraction;
     try {
-      const extraction = await extractEmployeeDocument(input.bytes, input.file.type, apiKey, model);
-      if (extraction.kind === 'unknown' || !Object.keys(extraction.fields).length) {
-        return reply({ error: 'The document could not be read or recognized. Try a clearer scan.' }, 422);
-      }
-      const expires = Date.now() + reviewLifetime;
-      const digest = hash(input.bytes);
-      const signature = sign(signedReview(session, employeeId, digest, extraction, expires), secret);
-      return reply({ signature, digest, expires, extraction });
+      extraction = await extractEmployeeDocument(input.bytes, input.file.type, apiKey, model);
     } catch {
       return reply({ error: 'Document extraction is unavailable. Retry in a moment.' }, 502);
     }
+    if (extraction.kind === 'unknown' || !Object.keys(extraction.fields).length) {
+      return reply({ error: 'The document could not be read or recognized. Try a clearer scan.' }, 422);
+    }
+    const expires = Date.now() + reviewLifetime;
+    if (vault) {
+      try {
+        const match = await matchVaultDocument(db, tenant, extraction);
+        if ('unavailable' in match) return reply({ error: 'Employee or duplicate verification is unavailable.' }, 503);
+        const signature = sign(signedReview(session, match.employee.id, digest, extraction, expires), secret);
+        return reply({ signature, digest, expires, extraction, employee: match.employee });
+      } catch (error) {
+        return reply({ error: error instanceof Error ? error.message : 'Document verification failed.' }, 422);
+      }
+    }
+    const signature = sign(signedReview(session, employeeId, digest, extraction, expires), secret);
+    return reply({ signature, digest, expires, extraction });
   }
   let requestId: string;
   let details: Record<string, string>;

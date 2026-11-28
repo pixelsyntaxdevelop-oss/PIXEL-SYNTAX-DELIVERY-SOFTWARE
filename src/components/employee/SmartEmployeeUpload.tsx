@@ -22,7 +22,7 @@ type Options = {
 type Review = { extraction: Extraction; signature: string; expires: number; digest: string; values: Values; evidenceOnly?: boolean };
 type Upload = { file: File; review?: Review; error?: string };
 
-function FilePreview({ file }: { file: File }) {
+export function EmployeeDocumentFilePreview({ file }: { file: File }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const objectUrl = URL.createObjectURL(file);
@@ -224,7 +224,7 @@ export function SmartEmployeeUpload({ employeeId, onSaved, onManual, onClose }: 
                 setReady(false);
               }}><X size={16} /></button>
             </div>
-            <FilePreview file={file} />
+            <EmployeeDocumentFilePreview file={file} />
             {employeeId && review && <label className="flex items-center gap-2">
               <input type="checkbox" checked={Boolean(review.evidenceOnly)} disabled={busy} onChange={event => {
                 const evidenceOnly = event.target.checked;
