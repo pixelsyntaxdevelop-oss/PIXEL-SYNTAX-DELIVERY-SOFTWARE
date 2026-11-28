@@ -1,3 +1,4 @@
+import { SmartEmployeeUpload } from './SmartEmployeeUpload';
 import React, { useState, useEffect } from 'react';
 import { EmployeeEditModal } from './EmployeeEditModal';
 import {
@@ -145,6 +146,8 @@ export const Employee360ProfileView: React.FC<Employee360ProfileViewProps> = ({
   const [candidateLoading, setCandidateLoading] = useState<boolean>(false);
 
   // Active Tab
+  const [smartUploadOpen, setSmartUploadOpen] = useState(false);
+  const [documentsRefresh, setDocumentsRefresh] = useState(0);
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
 
   // Modals state
@@ -1922,7 +1925,18 @@ export const Employee360ProfileView: React.FC<Employee360ProfileViewProps> = ({
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
                   Document Vault & Contracts
                 </h4>
-                <DocumentsTab
+                <button type="button" className="mb-3 rounded bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  onClick={() => setSmartUploadOpen(true)}>Smart Upload</button>
+                {smartUploadOpen && <div className="mb-3">
+                  <SmartEmployeeUpload key={employee.id} employeeId={employee.id} onClose={() => setSmartUploadOpen(false)}
+                    onSaved={() => {
+                      setSmartUploadOpen(false);
+                      setDocumentsRefresh(count => count + 1);
+                      setFeedback('Documents saved.');
+                      void loadProfile();
+                    }} />
+                </div>}
+                <DocumentsTab key={documentsRefresh}
                   entityType="Employee"
                   entityId={employee.id}
                   entityName={employee.full_name}

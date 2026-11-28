@@ -4441,7 +4441,7 @@ app.post('/api/erp/master-employees', async (req, res) => {
     visa_expiry: raw.visa_expiry || '2028-12-31',
     driving_license_number: raw.driving_license_number || `DXB-DL-${Date.now().toString().slice(-5)}`,
     driving_license_expiry: raw.driving_license_expiry || '2028-12-31',
-    joining_date: raw.joining_date || raw.joiningDate || now.split('T')[0],
+    joining_date: raw.joining_date || raw.joiningDate || null,
     employment_type: raw.employment_type || 'FULL_TIME',
     job_title: raw.job_title || raw.designation || 'Bike Rider',
     designation: raw.designation || 'Bike Rider',

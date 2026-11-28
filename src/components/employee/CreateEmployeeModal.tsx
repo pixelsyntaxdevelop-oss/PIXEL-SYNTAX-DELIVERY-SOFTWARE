@@ -109,7 +109,7 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
   const [mobileNumber, setMobileNumber] = useState('');
   const [emiratesId, setEmiratesId] = useState('');
   const [nationality, setNationality] = useState('Pakistan');
-  const [joiningDate, setJoiningDate] = useState(new Date().toISOString().split('T')[0]);
+  const [joiningDate, setJoiningDate] = useState('');
   const [employeeState, setEmployeeState] = useState('');
   const [branchId, setBranchId] = useState('b_dxb');
   const [employmentStatus, setEmploymentStatus] = useState('Available / Unassigned');
@@ -344,7 +344,7 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
         company_mobile: trimmedMobile,
         emirates_id_number: trimmedEid,
         nationality,
-        joining_date: joiningDate,
+        joining_date: joiningDate || null,
         state: employeeState || null,
         branch_id: branchId,
         current_status: employmentStatus as any,
@@ -601,12 +601,11 @@ export const CreateEmployeeModal: React.FC<CreateEmployeeModalProps> = ({
 
                 <div>
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                    Joining Date <span className="text-rose-500">*</span>
+                    Joining Date
                   </label>
                   <div className="relative">
                     <input
                       type="date"
-                      required
                       value={joiningDate}
                       onChange={(e) => setJoiningDate(e.target.value)}
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"

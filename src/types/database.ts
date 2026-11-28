@@ -513,7 +513,7 @@ export interface DbEmployeeMaster {
   visa_expiry?: string;
   driving_license_number?: string;
   driving_license_expiry?: string;
-  joining_date: string;
+  joining_date: string | null;
   employment_type: 'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'FREELANCE';
   job_title?: string;
   designation: string;
@@ -866,7 +866,7 @@ export interface DbDocumentVersion {
   document_id: string;
   version_number: number;
   previous_version_id?: string;
-  document_number: string;
+  document_number: string | null;
   issue_date?: string;
   expiry_date?: string;
   file_id: string;
@@ -906,7 +906,7 @@ export interface DbEntityDocument {
   entity_name: string;
   document_type_id: string;
   document_type_name: string;
-  document_number: string;
+  document_number: string | null;
   issue_date?: string;
   expiry_date?: string;
   issuing_authority?: string;
@@ -927,6 +927,7 @@ export interface DbEntityDocument {
   current_version_number: number;
   current_file_id?: string;
   current_file_name?: string;
+  current_mime_type?: string;
   created_by: string;
   created_at: string;
   updated_by?: string;

@@ -1,3 +1,4 @@
+import { SmartEmployeeUpload } from '../employee/SmartEmployeeUpload';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
@@ -96,6 +97,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
   const [loadingMasters, setLoadingMasters] = useState(true);
 
   // Section 1: Personal Details
+  const [manualMode, setManualMode] = useState(false);
   const [fullName, setFullName] = useState('');
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
   const [dateOfBirth, setDateOfBirth] = useState('');
@@ -115,7 +117,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
   const [employeeCode, setEmployeeCode] = useState('');
   const [isCodeOverridden, setIsCodeOverridden] = useState(false);
   const [codeOverrideReason, setCodeOverrideReason] = useState('');
-  const [joiningDate, setJoiningDate] = useState(new Date().toISOString().split('T')[0]);
+  const [joiningDate, setJoiningDate] = useState('');
   const [employeeState, setEmployeeState] = useState('');
   const [branchId, setBranchId] = useState('b_dxb');
   const [visaContractorType, setVisaContractorType] = useState('Own');
@@ -359,7 +361,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
         emergency_contact_name: emergencyContactName.trim() || undefined,
         emergency_contact_phone: emergencyContactNumber.trim() || undefined,
         email: email.trim() || undefined,
-        joining_date: joiningDate,
+        joining_date: joiningDate || null,
         state: employeeState || null,
         branch_id: branchId || 'b_dxb',
         department_id: departmentId || 'dept_ops',
@@ -453,7 +455,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
     setEmail('');
     setIsCodeOverridden(false);
     setCodeOverrideReason('');
-    setJoiningDate(new Date().toISOString().split('T')[0]);
+    setJoiningDate('');
     setCurrentStatus('Available / Unassigned');
     setPassportNumber('');
     setPassportExpiry('');
@@ -598,6 +600,16 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
   // =========================================================================
   // MAIN COMPACT 4-COLUMN WORKSPACE FORM
   // =========================================================================
+  if (!manualMode) {
+    return <div className="max-w-7xl mx-auto px-4 py-4 space-y-3 sm:px-6 lg:px-8">
+      <div className="flex items-center justify-between">
+        <h1 className="text-base font-bold text-slate-900 dark:text-white">Create Employee</h1>
+        <button type="button" className="text-xs font-medium text-slate-600 dark:text-slate-300" onClick={handleCancel}>Cancel</button>
+      </div>
+      <SmartEmployeeUpload onSaved={setCreatedEmployee} onManual={() => setManualMode(true)} />
+    </div>;
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-4">
       {/* Top Header & Quick Actions */}
@@ -614,6 +626,8 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
           </p>
         </div>
 
+        <button type="button" disabled={submitting} className="text-xs font-medium text-blue-700 dark:text-blue-300"
+          onClick={() => setManualMode(false)}>Use Smart Upload</button>
         {/* Top Header Buttons */}
         <div className="flex items-center gap-2 self-end sm:self-center">
           <button
@@ -1032,12 +1046,11 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
             {/* Joining Date */}
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Joining Date <span className="text-red-500">*</span>
+                Joining Date
               </label>
               <input
                 id="input-employee-joining-date"
                 type="date"
-                required
                 value={joiningDate}
                 onChange={(e) => setJoiningDate(e.target.value)}
                 className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-500"
