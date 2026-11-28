@@ -6055,6 +6055,14 @@ export default {
     const cleanPath = pathname.replace(/\/+$/, '') || '/';
     const origin = request.headers.get('Origin') || '*';
 
+    if (env?.PIXEL_ASSET_ONLY_PREVIEW === 'true' &&
+        (cleanPath === '/api' || cleanPath.startsWith('/api/') || (cleanPath === '/login' && request.method !== 'GET'))) {
+      if (cleanPath === '/api/health' && request.method === 'GET') {
+        return jsonResponse({ ok: true, mode: 'asset-only-preview' });
+      }
+      return jsonResponse({ error: 'This preview has no staging data bindings.' }, 503);
+    }
+
     // 1. CORS Preflight Handling (OPTIONS)
     if (request.method === 'OPTIONS') {
       return new Response(null, {
