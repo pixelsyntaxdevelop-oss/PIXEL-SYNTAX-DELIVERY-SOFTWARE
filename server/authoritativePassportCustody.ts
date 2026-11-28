@@ -1196,8 +1196,6 @@ export async function receivePassportAuthoritative(
     await supabase
       .from('employees')
       .update({
-        passport_number: pNum,
-        passport_expiry: pExp,
         passport_status: 'With Company',
         passport_location: loc,
         passport_handler: actualHandler,
@@ -1464,7 +1462,8 @@ export async function returnPassportAuthoritative(
             reason: custody.return_reason || custody.reason,
             updated_at: new Date().toISOString(),
           })
-          .eq('id', custody.id);
+          .eq('id', custody.id)
+          .eq('tenant_id', tenantId);
       } catch (sbErr) {
         console.warn('Notice updating Supabase on idempotent return:', sbErr);
       }
@@ -1559,7 +1558,8 @@ export async function returnPassportAuthoritative(
     let { error: updateErr } = await supabase
       .from('passport_custody')
       .update(sbPayload)
-      .eq('id', custody.id);
+      .eq('id', custody.id)
+      .eq('tenant_id', tenantId);
 
     if (updateErr) {
       // Retry by tenant_id + serial_number
@@ -1606,7 +1606,8 @@ export async function returnPassportAuthoritative(
             passport_handler: actualReturnedBy,
             updated_at: now,
           })
-          .eq('id', custody.employee_id);
+          .eq('id', custody.employee_id)
+          .eq('tenant_id', tenantId);
       } catch (empUpdateErr) {
         console.warn('Notice updating employee passport status in Supabase:', empUpdateErr);
       }
@@ -1776,7 +1777,8 @@ export async function editPassportAuthoritative(
           updated_at: now,
           updated_by: userName,
         })
-        .eq('id', custody.id);
+        .eq('id', custody.id)
+        .eq('tenant_id', tenantId);
 
       await supabase.from('passport_custody_history').insert({
         id: auditEvent.id,

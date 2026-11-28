@@ -1,3 +1,4 @@
+import { DigitalPassports } from '../documents/DigitalPassports';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   FolderCheck,
@@ -342,6 +343,7 @@ export const PassportManagementView: React.FC<PassportManagementViewProps> = ({
   currentUser,
   onOpenEmployee360,
 }) => {
+  const [digital, setDigital] = useState(false);
   const [passports, setPassports] = useState<PassportCustodyItem[]>([]);
   const [employees, setEmployees] = useState<MasterEmployee[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1887,6 +1889,12 @@ ADL0002,P7654321,2029-06-15,Abu Dhabi Hub Locker B-2,Allied Delivery Services LL
             </select>
           </div>
 
+          <div className="sm:col-span-3 self-end">
+            <button type="button" aria-expanded={digital} onClick={() => setDigital(current => !current)}
+              className="rounded-xl border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800">
+              {digital ? 'Hide digital passports' : 'Digital passports and expiry'}
+            </button>
+          </div>
           {/* Category / Custody Status Selector */}
           <div className="sm:col-span-3">
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
@@ -1949,6 +1957,8 @@ ADL0002,P7654321,2029-06-15,Abu Dhabi Hub Locker B-2,Allied Delivery Services LL
             </div>
           </div>
         </div>
+
+      {digital && <DigitalPassports employees={employees} onSaved={() => void fetchData()} />}
 
         {/* Active Filter Indicators */}
         {(categoryFilter !== 'ALL' || branchFilter !== 'ALL' || employeeStatusFilter !== 'ALL' || selectedReturnReason !== 'All Return Reasons' || searchTerm) && (
