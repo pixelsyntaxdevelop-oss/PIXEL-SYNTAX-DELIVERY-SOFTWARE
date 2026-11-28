@@ -839,8 +839,8 @@ export const PassportManagementView: React.FC<PassportManagementViewProps> = ({
     };
     setSelectedRider(rider);
     setRecRiderSearch(row.employee_name);
-    setRecPassportNumber('');
-    setRecPassportExpiry('');
+    setRecPassportNumber(row.rawEmployee?.passport_number || '');
+    setRecPassportExpiry(row.rawEmployee?.passport_expiry || '');
     setRecNotes('');
     setRecError('');
     setIsReceiveModalOpen(true);
@@ -913,7 +913,7 @@ export const PassportManagementView: React.FC<PassportManagementViewProps> = ({
     setSelectedRider(null);
     setRecRiderSearch('');
     setRecPassportNumber('');
-    setRecPassportExpiry('2028-12-31');
+    setRecPassportExpiry('');
     setRecReceiveDate(new Date().toISOString().split('T')[0]);
     setRecBranch('ALLIED DELIVERY SERVICES L.L.C');
     setRecStorageLocation('Dubai Head Office Safe');
@@ -926,8 +926,8 @@ export const PassportManagementView: React.FC<PassportManagementViewProps> = ({
   const handleSelectRiderInReceive = (emp: MasterEmployee) => {
     setSelectedRider(emp);
     setRecRiderSearch(`${emp.full_name} (${emp.employee_code})`);
-    if (emp.passport_number) setRecPassportNumber(emp.passport_number);
-    if (emp.passport_expiry) setRecPassportExpiry(emp.passport_expiry);
+    setRecPassportNumber(emp.passport_number || '');
+    setRecPassportExpiry(emp.passport_expiry || '');
     if (emp.branch_name) setRecBranch(emp.branch_name);
   };
 
@@ -2203,6 +2203,17 @@ ADL0002,P7654321,2029-06-15,Abu Dhabi Hub Locker B-2,Allied Delivery Services LL
                   const isExpiringSoon =
                     expDateStr && new Date(expDateStr).getTime() - Date.now() < 180 * 24 * 3600 * 1000;
 
+                  const passportMetadata = row.passport_number === 'Not Provided' || !row.passport_number ? (
+                    <span className="text-xs text-slate-400">Not Provided</span>
+                  ) : (
+                    <>
+                      <span className="font-mono font-bold text-slate-100">{row.passport_number}</span>
+                      {row.passport_expiry && row.passport_expiry !== '—' && (
+                        <span className="block text-[11px] text-slate-400">Expires {row.passport_expiry}</span>
+                      )}
+                    </>
+                  );
+
                   // NOT RECEIVED VIEW
                   if (categoryFilter === 'NOT_RECEIVED') {
                     return (
@@ -2231,9 +2242,7 @@ ADL0002,P7654321,2029-06-15,Abu Dhabi Hub Locker B-2,Allied Delivery Services LL
                           </span>
                         </td>
                         <td className="py-3 px-3">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
-                            Not Provided
-                          </span>
+                          {passportMetadata}
                         </td>
                         <td className="py-3 px-3 text-slate-300 truncate max-w-[150px]" title={row.branch_name}>
                           {row.branch_name}
@@ -2418,13 +2427,7 @@ ADL0002,P7654321,2029-06-15,Abu Dhabi Hub Locker B-2,Allied Delivery Services LL
                         </span>
                       </td>
                       <td className="py-3 px-3 font-mono font-bold text-slate-100">
-                        {isNotReceived ? (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 font-sans font-normal">
-                            Not Provided
-                          </span>
-                        ) : (
-                          row.passport_number
-                        )}
+                        {isNotReceived ? passportMetadata : row.passport_number}
                       </td>
                       <td className="py-3 px-3 text-center">
                         {isWithCompany && (
