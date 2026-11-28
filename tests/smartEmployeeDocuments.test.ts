@@ -108,3 +108,70 @@ test('a changed passport number needs an independently matching Emirates ID', ()
   assert.doesNotThrow(() => verifyDocumentIdentity([alice, proposed], existing, true));
   assert.throws(() => verifyDocumentIdentity([alice, proposed, passport], existing, true), /conflicting passport number/i);
 });
+
+test('storage failure leaves the transaction untouched and retry uses the same private keys', async () => {
+  const { createHash, createHmac } = await import('node:crypto');
+  const session = { tenantId: 'company_pixel_syntax', userId: 'synthetic-user' } as AuthSession;
+  const key = 'local-test-key-with-no-production-access';
+  const expires = Date.now() + 60_000;
+  const identityScan = new File(['%PDF-1.7\nsynthetic identity'], 'identity.pdf', { type: 'application/pdf' });
+  const passportScan = new File(['%PDF-1.7\nsynthetic passport'], 'travel.pdf', { type: 'application/pdf' });
+  const files = [identityScan, passportScan];
+  const documents = await Promise.all(files.map(async (file, i) => {
+    const values = i === 0 ? alice : passport;
+    const extraction = {
+      kind: i === 0 ? 'emirates_id' : 'passport',
+      side: 'unspecified',
+      fields: Object.fromEntries(Object.entries(values).map(([field, value]) => [field, { value, confidence: 'high' }])),
+    };
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const signature = createHmac('sha256', key).update(JSON.stringify({
+      tenant: session.tenantId, actor: session.userId, employeeId: '', digest, extraction, expires,
+    })).digest('hex');
+    return { values, extraction, signature, digest, expires };
+  }));
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  const keys: string[] = [];
+  let failSecond = true;
+  let commits = 0;
+  const env = {
+    PIXEL_SMART_UPLOAD_ENABLED: 'true',
+    PIXEL_SMART_UPLOAD_GEMINI_KEY: 'unused-synthetic-test-value',
+    PIXEL_SMART_UPLOAD_SIGNING_KEY: key,
+    R2_BUCKET: {
+      async put(path: string) {
+        keys.push(path);
+        if (failSecond && keys.length === 2) throw new Error('Synthetic write interruption');
+      },
+    },
+  };
+  const db = {
+    async rpc(name: string, args: Record<string, unknown>) {
+      assert.equal(name, 'pixel_smart_employee_documents');
+      assert.equal(args.p_request, requestId);
+      assert.equal(args.p_tenant, session.tenantId);
+      commits++;
+      return { data: { employee: { id: 'synthetic-created-employee' } }, error: null };
+    },
+  } as unknown as SupabaseClient;
+  const call = (inputs: File[]) => {
+    const body = new FormData();
+    body.append('review', JSON.stringify({
+      requestId, documents,
+      details: { fullName: alice.fullName, branchId: 'main', state: 'Dubai', designation: 'Driver', contractorType: 'Own' },
+    }));
+    inputs.forEach(file => body.append('file', file));
+    const request = new Request('https://localhost' + smartEmployeePath + '/save', { body, method: 'POST' });
+    return smartEmployeeRequest(request, env, db, session, true, true);
+  };
+  assert.equal((await call([...files].reverse())).status, 422);
+  assert.equal(keys.length, 0);
+  assert.equal((await call(files)).status, 503);
+  assert.equal(commits, 0);
+  failSecond = false;
+  assert.equal((await call(files)).status, 201);
+  assert.equal(commits, 1);
+  assert.deepEqual(keys.slice(0, 2), keys.slice(2));
+  assert.ok(keys.every(path => path.startsWith('documents/company_pixel_syntax/employees/smart/')));
+});
