@@ -102,8 +102,8 @@ export const CreateEmployeePage: React.FC<CreateEmployeePageProps> = ({
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [emiratesId, setEmiratesId] = useState('');
-  const [nationality, setNationality] = useState('Pakistan');
-  const [joiningDate, setJoiningDate] = useState(new Date().toISOString().split('T')[0]);
+  const [nationality, setNationality] = useState('');
+  const [joiningDate, setJoiningDate] = useState('');
   const [employmentStatus, setEmploymentStatus] = useState('Available / Unassigned');
   const [teamId, setTeamId] = useState('');
   const [teams, setTeams] = useState<DbTeamMaster[]>([]);
@@ -244,9 +244,6 @@ export const CreateEmployeePage: React.FC<CreateEmployeePageProps> = ({
       newErrors.nationality = 'Nationality is required.';
     }
 
-    if (!joiningDate) {
-      newErrors.joiningDate = 'Joining Date is required.';
-    }
 
     if (!branchId) {
       newErrors.branchId = 'Branch assignment is required.';
@@ -288,8 +285,8 @@ export const CreateEmployeePage: React.FC<CreateEmployeePageProps> = ({
         company_mobile: mobileNumber.trim(),
         mobile: mobileNumber.trim(),
         emirates_id_number: emiratesId.trim(),
-        nationality,
-        joining_date: joiningDate,
+        nationality: nationality || null,
+        joining_date: joiningDate || null,
         current_status: employmentStatus,
         branch_id: branchId,
         branch: selectedBranch?.name || AUTHORITATIVE_BRANCH_NAMES[0],
@@ -752,7 +749,7 @@ export const CreateEmployeePage: React.FC<CreateEmployeePageProps> = ({
               {/* Joining Date */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Joining Date <span className="text-red-500">*</span>
+                  Joining Date
                 </label>
                 <div className="relative">
                   <Calendar className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />

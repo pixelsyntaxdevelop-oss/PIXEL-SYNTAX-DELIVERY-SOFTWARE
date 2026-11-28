@@ -19,3 +19,8 @@ run_worker_first = true
 binding = "R2_BUCKET"
 bucket_name = "pixel-syntax-delivery-demo-documents"
 preview_bucket_name = "pixel-syntax-delivery-demo-documents-preview"
+
+# Hosted PR previews use only branch assets until dedicated staging bindings exist.
+[previews.vars]
+PIXEL_ASSET_ONLY_PREVIEW = "true"
+PIXEL_SMART_UPLOAD_ENABLED = "false"

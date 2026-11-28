@@ -193,12 +193,6 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
           delete next[key];
           return next;
         });
-        if (result.document) {
-          try {
-            const saved = await clientStorageService.getAuthorizedReadUrl(result.document.id);
-            setSavedPreviews((previous) => ({ ...previous, [result.document.id]: saved.readUrl }));
-          } catch { /* The saved document remains available through View saved. */ }
-        }
         if (result.document) setDocs((previous) => [
           result.document, ...previous.filter((d) => d.id !== result.document.id),
         ]);

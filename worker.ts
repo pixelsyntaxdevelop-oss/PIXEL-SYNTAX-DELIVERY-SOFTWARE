@@ -14,6 +14,8 @@
  */
 
 import crypto from 'node:crypto';
+import { manualEmployeeIdentity } from './server/manualEmployeeIdentity';
+import { smartEmployeePath, smartEmployeeRequest } from './server/smartEmployeeRoutes';
 import { Buffer } from 'node:buffer';
 import { handleDemoPayrollWorkerRoutes } from './server/demoPayrollWorker';
 import { tenantRows } from './server/tenantPagination';
@@ -1524,6 +1526,44 @@ async function handleUserDiagnostic(request: Request, env: any): Promise<Respons
   }
 }
 
+async function authorizePixelDocumentSession(request: Request, db: SupabaseClient) {
+  const token = extractTokenFromWebRequest(request);
+  if (!token || new URL(request.url).searchParams.has('session_token') || revokedTokens.has(token)) {
+    return jsonResponse({ error: 'Authenticated session required' }, 401);
+  }
+  const { data: storedSession, error: sessionError } = await db.from('user_sessions')
+    .select('*').eq('token', token).maybeSingle();
+  if (sessionError) return jsonResponse({ error: 'Session verification unavailable' }, 503);
+  if (!storedSession || !validateSessionPolicy(storedSession).valid) {
+    return jsonResponse({ error: 'Authenticated session required' }, 401);
+  }
+  const tenantId = storedSession.tenant_id;
+  const url = new URL(request.url);
+  const scopes = [request.headers.get('x-tenant-id'), request.headers.get('tenant-id'),
+    url.searchParams.get('tenant_id'), url.searchParams.get('tenantId')];
+  if (tenantId !== 'company_pixel_syntax' || scopes.some(scope => scope !== null && scope !== tenantId)) {
+    return jsonResponse({ error: 'Tenant does not match session' }, 403);
+  }
+  const { data: profile, error: profileError } = await db.from('profiles')
+    .select('role,is_super_admin,is_owner,allowed_modules,status').eq('tenant_id', tenantId).eq('id', storedSession.user_id).maybeSingle();
+  if (profileError) return jsonResponse({ error: 'Permission verification unavailable' }, 503);
+  if (!profile || !['ACTIVE', ''].includes(String(profile.status || '').toUpperCase())) {
+    return jsonResponse({ error: 'Active user profile required' }, 403);
+  }
+  const role = profile.role || (profile.is_super_admin ? 'SUPER_ADMIN' : profile.is_owner ? 'COMPANY_ADMIN' : storedSession.role);
+  const allowed = profile.allowed_modules || ['ALL'];
+  const allowedEmployeeModule = role === 'SUPER_ADMIN' || role === 'COMPANY_ADMIN' ||
+    (Array.isArray(allowed) && ['ALL', 'employees_create', 'employees_list', 'emp_mgmt', 'riders_drivers'].some(module => allowed.includes(module)));
+  const session = {
+    token, tenantId, role, userId: storedSession.user_id,
+    createdAt: storedSession.created_at, expiresAt: storedSession.expires_at,
+  };
+  const permissions = ROLE_PERMISSIONS[role];
+  const allowedDocumentModule = allowedEmployeeModule || (Array.isArray(allowed) &&
+    ['doc_expiry_mgmt', 'doc_expiry_listing', 'documents', 'documents_vault'].some(module => allowed.includes(module)));
+  return { session, permissions, allowedEmployeeModule, allowedDocumentModule };
+}
+
 async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cleanPath: string): Promise<Response | null> {
   const uploadPath = '/api/erp/storage/document-upload';
   const vehicleUploadPath = '/api/erp/storage/vehicle-document-upload';
@@ -1540,8 +1580,19 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
 
   const supabase = getWorkerSupabaseClient(env);
   if (!supabase) return jsonResponse({ error: 'Database unavailable' }, 503);
-  const token = extractTokenFromWebRequest(request);
-  const session = token ? await getSessionAsync(token, supabase) : null;
+  const isPrivateRead = request.method === 'GET' && cleanPath.startsWith(readPrefix);
+  let session: AuthSession | null;
+  if (isPrivateRead) {
+    const auth = await authorizePixelDocumentSession(request, supabase);
+    if (auth instanceof Response) return auth;
+    if (!auth.permissions?.documents?.read || !auth.allowedDocumentModule) {
+      return jsonResponse({ error: 'Document read permission required' }, 403);
+    }
+    session = auth.session;
+  } else {
+    const token = extractTokenFromWebRequest(request);
+    session = token ? await getSessionAsync(token, supabase) : null;
+  }
   if (!session) return jsonResponse({ error: 'Authenticated session required' }, 401);
   const tenantId = session.tenantId;
   const requestedTenant = request.headers.get('x-tenant-id');
@@ -1555,7 +1606,8 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
     const documentId = decodeURIComponent(versionHistoryMatch[1]);
     const {data: doc, error: docError} = await supabase.from('entity_documents').select('id,entity_type,entity_id').eq('id',documentId).eq('tenant_id',tenantId).eq('is_archived',false).maybeSingle();
     if (docError || !doc) return jsonResponse({error:'Document not found'},404);
-    const {data: versions,error} = await supabase.from('document_versions').select('id,tenant_id,document_id,version_number,document_number,file_id,file_name,file_size,mime_type,replacement_reason,is_current,uploaded_by,uploaded_at').eq('tenant_id',tenantId).eq('document_id',documentId).order('version_number',{ascending:false});
+    const {data: versions,error} = await supabase.from('document_versions').select('*')
+      .eq('tenant_id',tenantId).eq('document_id',documentId).order('version_number',{ascending:false});
     if (error) return jsonResponse({error:'Could not load document versions'},500);
     if (versionHistoryMatch[2] === 'activity') {
       return jsonResponse((versions || []).map((v:any) => ({
@@ -1565,7 +1617,12 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
         version_number:v.version_number,timestamp:v.uploaded_at
       })),200,{'Cache-Control':'private, no-store'});
     }
-    return jsonResponse(versions || [],200,{'Cache-Control':'private, no-store'});
+    return jsonResponse((versions || []).map(version => {
+      const { id, tenant_id, document_id, version_number, document_number, file_id, file_name, file_size,
+        mime_type, replacement_reason, is_current, uploaded_by, uploaded_at, issue_date, expiry_date } = version;
+      return { id, tenant_id, document_id, version_number, document_number, file_id, file_name, file_size,
+        mime_type, replacement_reason, is_current, uploaded_by, uploaded_at, issue_date, expiry_date };
+    }), 200, {'Cache-Control':'private, no-store'});
   }
   if (isStorageDiagnostics) {
     if (!r2) return jsonResponse({error:'R2 storage binding unavailable'},503);
@@ -2481,7 +2538,7 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
         }
       }
 
-      const joiningDate = cleanDateForPg(raw.joining_date || raw.joiningDate) || now.split('T')[0];
+      const joiningDate = cleanDateForPg(raw.joining_date || raw.joiningDate);
       const passportExpiry = cleanDateForPg(raw.passport_expiry || raw.passportExpiry || raw.passport_expiry_date);
       const emiratesIdExpiry = cleanDateForPg(raw.emirates_id_expiry || raw.emiratesIdExpiry);
       const dateOfBirth = cleanDateForPg(raw.date_of_birth || raw.dob);
@@ -2578,9 +2635,9 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
         personal_mobile: mobile || null,
         company_mobile: companyMobile || mobile || null,
         email: raw.email || `${code.toLowerCase().replace(/[^a-z0-9]/g, '')}@pixelsyntax.store`,
-        nationality: raw.nationality || 'Pakistan',
+        nationality: raw.nationality || null,
         date_of_birth: dateOfBirth,
-        gender: raw.gender || 'Male',
+        gender: raw.gender || null,
         passport_number: passport || null,
         passport_expiry: passportExpiry,
         passport_status: 'With Company',
@@ -2649,6 +2706,11 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
   // 6. POST /api/erp/master-employees
   if (request.method === 'POST' && cleanPath === '/api/erp/master-employees') {
     const body = await request.json().catch(() => ({}));
+    let identity: ReturnType<typeof manualEmployeeIdentity>;
+    try { identity = manualEmployeeIdentity(body); }
+    catch (error) { return jsonResponse({ error: (error as Error).message }, 400); }
+    const fullName = String(body.full_name || [body.first_name, body.last_name].filter(Boolean).join(' ')).trim();
+    if (!fullName) return jsonResponse({ error: 'Full name is required.' }, 400);
     const newId = body.id || `emp_${Date.now()}`;
     
     // Determine sequential code if not passed
@@ -2732,10 +2794,9 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
     const contractorId = body.contractor_id || body.vendor_id || (body.visa_contractor_type === 'Vendor' ? 'VENDOR' : 'Own');
 
     // Build strictly valid record matching public.employees schema
-    const nameParts = (body.full_name || '').trim().split(' ').filter(Boolean);
+    const nameParts = fullName.split(/\s+/);
     const firstName = body.first_name || nameParts[0] || 'Employee';
     const lastName = body.last_name || nameParts.slice(1).join(' ') || firstName;
-    const fullName = body.full_name || `${firstName} ${lastName}`.trim();
 
     const record: Record<string, any> = {
       id: newId,
@@ -2745,7 +2806,8 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
       last_name: lastName,
       full_name: fullName,
       current_status: body.current_status || 'Active',
-      joining_date: body.joining_date || new Date().toISOString().split('T')[0],
+      ...identity,
+      passport_status: body.passport_status || 'With Rider',
       branch_id: branchId,
       department_id: departmentId,
       contractor,
@@ -6044,6 +6106,14 @@ export default {
     const cleanPath = pathname.replace(/\/+$/, '') || '/';
     const origin = request.headers.get('Origin') || '*';
 
+    if (env?.PIXEL_ASSET_ONLY_PREVIEW === 'true' &&
+        (cleanPath === '/api' || cleanPath.startsWith('/api/') || (cleanPath === '/login' && request.method !== 'GET'))) {
+      if (cleanPath === '/api/health' && request.method === 'GET') {
+        return jsonResponse({ ok: true, mode: 'asset-only-preview' });
+      }
+      return jsonResponse({ error: 'This preview has no staging data bindings.' }, 503);
+    }
+
     // 1. CORS Preflight Handling (OPTIONS)
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -6068,6 +6138,20 @@ export default {
     // 3. API Route Handling (Guaranteed to execute BEFORE static assets)
     // CRITICAL: All /api/* routes MUST terminate in this block and are NEVER passed to env.ASSETS
     if (cleanPath.startsWith('/api/') || cleanPath === '/api') {
+      if (request.method === 'GET' && cleanPath.startsWith('/api/erp/storage/read-url/')) {
+        return (await handleEmployeeDocumentWorkerRoutes(request, env, cleanPath))!;
+      }
+      if (cleanPath === smartEmployeePath || cleanPath.startsWith(smartEmployeePath + '/')) {
+        const db = getWorkerSupabaseClient(env);
+        if (!db) return jsonResponse({ error: 'Database unavailable' }, 503);
+        const auth = await authorizePixelDocumentSession(request, db);
+        if (auth instanceof Response) return auth;
+        const { session, permissions, allowedEmployeeModule } = auth;
+        const canUpload = allowedEmployeeModule && permissions?.documents?.upload && permissions.documents.read;
+        return smartEmployeeRequest(request, env, db, session,
+          Boolean(canUpload && permissions?.riders?.create), Boolean(canUpload && permissions?.riders?.edit));
+      }
+
       // The demo Worker uses a server-side Supabase role. Do not permit anonymous
       // access to operational data, even when a nested handler lacks its own check.
       const isPublicApi = cleanPath === '/api/health' ||

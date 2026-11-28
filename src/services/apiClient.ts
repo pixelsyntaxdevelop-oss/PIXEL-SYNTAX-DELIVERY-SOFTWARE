@@ -59,15 +59,11 @@ class ApiClient {
     return this.activeTenantId;
   }
 
-  public async request<T = any>(
-    endpoint: string,
-    options: RequestInit = {}
-  ): Promise<ApiResponse<T>> {
-    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  private requestHeaders(isFormData: boolean, overrides?: HeadersInit): Record<string, string> {
     const headers: Record<string, string> = {
       'x-tenant-id': this.activeTenantId || 'company_pixel_syntax',
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(options.headers as Record<string, string> || {}),
+      ...(overrides as Record<string, string> || {}),
     };
 
     const storedToken = typeof window !== 'undefined'
@@ -91,45 +87,31 @@ class ApiClient {
       headers['x-is-super-admin'] = 'true';
     }
 
+    return headers;
+  }
+
+  private result<T>(endpoint: string, status: number, json: any): ApiResponse<T> {
+    if (status < 200 || status >= 300) {
+      if (status === 401 && typeof window !== 'undefined' &&
+        (json.code === 'SESSION_EXPIRED' || json.code === 'SESSION_REVOKED')) {
+        window.dispatchEvent(new CustomEvent('apex_unauthorized', { detail: { code: json.code, endpoint, error: json.error } }));
+      }
+      return { error: json.error || `Request failed with status ${status}`, code: json.code, status };
+    }
+    const data = json && json.data !== undefined && json.pagination === undefined ? json.data : json;
+    return { data, count: json?.count ?? json?.pagination?.total, status };
+  }
+
+  public async request<T = any>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
     try {
       const response = await fetch(endpoint, {
         ...options,
         credentials: 'include',
-        headers,
+        headers: this.requestHeaders(isFormData, options.headers),
       });
 
-      const json = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (
-          response.status === 401 &&
-          typeof window !== 'undefined' &&
-          (json.code === 'SESSION_EXPIRED' || json.code === 'SESSION_REVOKED')
-        ) {
-          window.dispatchEvent(
-            new CustomEvent('apex_unauthorized', {
-              detail: { code: json.code, endpoint, error: json.error }
-            })
-          );
-        }
-        return {
-          error: json.error || `Request failed with status ${response.status}`,
-          code: json.code,
-          status: response.status,
-        };
-      }
-
-      // If the response object contains pagination alongside data (like { data: [...], pagination: {...} }),
-      // we preserve the full object so the caller receives pagination and metrics metadata.
-      const resolvedData =
-        json && json.data !== undefined && json.pagination === undefined
-          ? json.data
-          : json;
-
-      return {
-        data: resolvedData,
-        count: json?.count ?? json?.pagination?.total,
-        status: response.status,
-      };
+      return this.result<T>(endpoint, response.status, await response.json().catch(() => ({})));
     } catch (err: any) {
       console.error(`API Client Error [${endpoint}]:`, err);
       return {
@@ -137,6 +119,24 @@ class ApiClient {
         status: 500,
       };
     }
+  }
+
+  public upload<T>(endpoint: string, body: FormData, onProgress: (value: number) => void): Promise<ApiResponse<T>> {
+    return new Promise(resolve => {
+      const request = new XMLHttpRequest();
+      request.open('POST', endpoint);
+      request.responseType = 'json';
+      request.withCredentials = true;
+      request.timeout = 120_000;
+      for (const [key, value] of Object.entries(this.requestHeaders(true))) request.setRequestHeader(key, value);
+      request.upload.onprogress = event => {
+        if (event.lengthComputable) onProgress(event.loaded / event.total);
+      };
+      request.onload = () => resolve(this.result<T>(endpoint, request.status, request.response || {}));
+      request.onerror = request.ontimeout = request.onabort = () =>
+        resolve({ status: 0, error: 'The upload was interrupted. Retry with the same files.' });
+      request.send(body);
+    });
   }
 
   public get<T = any>(endpoint: string, headers?: Record<string, string>) {
