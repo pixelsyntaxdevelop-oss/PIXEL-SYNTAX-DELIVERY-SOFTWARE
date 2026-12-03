@@ -141,21 +141,22 @@ export const CandidateRecruitmentView: React.FC<CandidateRecruitmentViewProps> =
   // Actions
   const handleOpenNewModal = () => {
     setNewFullName('');
-    setNewUniqueId(`784${Math.floor(100000000000 + Math.random() * 900000000000)}`);
-    setNewMobile('050' + Math.floor(1000000 + Math.random() * 9000000));
-    setNewPassport('P' + Math.floor(1000000 + Math.random() * 9000000));
+    setNewUniqueId('');
+    setNewMobile('');
+    setNewPassport('');
     setNewLicensePackage('Visa Only');
-    setNewTotalPackage('6000');
-    setNewAdvance('1000');
+    setNewTotalPackage('');
+    setNewAdvance('0');
     setModalMode('NEW');
     setIsModalOpen(true);
   };
 
-  const handleCreateCandidate = (e: React.FormEvent) => {
+  const handleCreateCandidate = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextIdNumber = candidates.length > 0 ? Math.max(...candidates.map((c) => parseInt(c.candidateId) || 120)) + 1 : 128;
-    const tot = parseFloat(newTotalPackage) || 6000;
-    const adv = parseFloat(newAdvance) || 1000;
+    const tot = Number(newTotalPackage);
+    const adv = Number(newAdvance);
+    if (!newFullName.trim() || !Number.isFinite(tot) || !Number.isFinite(adv) || tot < 0 || adv < 0 || adv > tot) { window.alert('Enter a valid name and payment amounts.'); return; }
 
     const newRecord: CandidateRecord = {
       id: `cand_${nextIdNumber}`,
@@ -195,9 +196,14 @@ export const CandidateRecruitmentView: React.FC<CandidateRecruitmentViewProps> =
       },
     };
 
-    setCandidates([newRecord, ...candidates]);
-    candidateService.createCandidate(newRecord).catch((e) => console.warn('Candidate sync status:', e));
-    setIsModalOpen(false);
+    try {
+      await candidateService.createCandidate(newRecord);
+      setCandidates(previous => [newRecord, ...previous]);
+      setIsModalOpen(false);
+    } catch (error) {
+      console.warn('Candidate save failed:', error);
+      window.alert('Candidate could not be saved. Please retry.');
+    }
   };
 
   const handleOpenStageUpdate = (cand: CandidateRecord) => {
