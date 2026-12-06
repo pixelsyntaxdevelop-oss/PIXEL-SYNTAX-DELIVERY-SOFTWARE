@@ -1525,6 +1525,7 @@ async function handleUserDiagnostic(request: Request, env: any): Promise<Respons
 }
 
 async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cleanPath: string): Promise<Response | null> {
+  const isIdentityImportCheck = request.method === 'GET' && cleanPath === '/api/erp/storage/identity-import-check';
   const uploadPath = '/api/erp/storage/document-upload';
   const vehicleUploadPath = '/api/erp/storage/vehicle-document-upload';
   const companyUploadPath = '/api/erp/storage/company-document-upload';
@@ -1535,7 +1536,7 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
   const readPrefix = '/api/erp/storage/read-url/';
   const expiryPrefix = '/api/erp/storage/document-expiry/';
   const archivePrefix = '/api/erp/storage/document-archive/';
-  if (!versionHistoryMatch && !isStorageDiagnostics && !isCompanyLookup && !isScopedExpiry && cleanPath !== uploadPath && cleanPath !== vehicleUploadPath && cleanPath !== companyUploadPath && !cleanPath.startsWith(readPrefix) && !cleanPath.startsWith(expiryPrefix) && !cleanPath.startsWith(archivePrefix) &&
+  if (!isIdentityImportCheck && !versionHistoryMatch && !isStorageDiagnostics && !isCompanyLookup && !isScopedExpiry && cleanPath !== uploadPath && cleanPath !== vehicleUploadPath && cleanPath !== companyUploadPath && !cleanPath.startsWith(readPrefix) && !cleanPath.startsWith(expiryPrefix) && !cleanPath.startsWith(archivePrefix) &&
       !(request.method === 'GET' && cleanPath === '/api/erp/documents')) return null;
 
   const supabase = getWorkerSupabaseClient(env);
@@ -1550,6 +1551,14 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
   }
   const r2 = env?.R2_BUCKET;
   const url = new URL(request.url);
+  if (isIdentityImportCheck) {
+    const eid = String(url.searchParams.get('eid') || '').replace(/\D/g, '');
+    if (!/^784\d{12}$/.test(eid)) return jsonResponse({error:'Valid Emirates ID required'},400);
+    try {
+      const rows = await tenantRows(supabase,'employees',tenantId,'id,full_name,employee_code,emirates_id_number,is_archived',q=>q);
+      return jsonResponse(rows.filter((r:any)=>String(r.emirates_id_number||'').replace(/\D/g,'')===eid).map((r:any)=>({id:r.id,full_name:r.full_name,employee_code:r.employee_code,is_archived:r.is_archived})));
+    } catch { return jsonResponse({error:'Duplicate check unavailable'},503); }
+  }
 
   if (versionHistoryMatch) {
     const documentId = decodeURIComponent(versionHistoryMatch[1]);
@@ -2649,7 +2658,27 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
   // 6. POST /api/erp/master-employees
   if (request.method === 'POST' && cleanPath === '/api/erp/master-employees') {
     const body = await request.json().catch(() => ({}));
-    const newId = body.id || `emp_${Date.now()}`;
+    let newId = body.id || `emp_${Date.now()}`;
+    if (body.identity_import === true) {
+      const token = extractTokenFromWebRequest(request);
+      const session = token ? await getSessionAsync(token,supabase) : null;
+      if (!session || session.tenantId !== tenantId) return jsonResponse({error:'Authenticated tenant session required'},403);
+      const eid = String(body.emirates_id_number||'').replace(/\D/g,'');
+      const expiry = String(body.emirates_id_expiry||'');
+      const parsedDate = new Date(expiry+'T00:00:00Z');
+      if (!/^784\d{12}$/.test(eid) || !String(body.full_name||'').trim() || !/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0,10)!==expiry) return jsonResponse({error:'Valid name, Emirates ID and expiry required'},400);
+      try {
+        const rows = await tenantRows(supabase,'employees',tenantId,'id,emirates_id_number',q=>q);
+        if(rows.some((r:any)=>String(r.emirates_id_number||'').replace(/\D/g,'')===eid))return jsonResponse({error:'Employee already exists with this Emirates ID'},409);
+        for(const [table,id] of [['branches',body.branch_id],['departments',body.department_id]]) {
+          if(!id)return jsonResponse({error:'Select branch and department'},400);
+          const {data,error}=await supabase.from(table).select('id').eq('id',id).eq('tenant_id',tenantId).maybeSingle();
+          if(error||!data)return jsonResponse({error:'Invalid branch or department'},400);
+        }
+      } catch { return jsonResponse({error:'Employee verification unavailable'},503); }
+      body.emirates_id_number = eid.replace(/^(\d{3})(\d{4})(\d{7})(\d)$/,'$1-$2-$3-$4');
+      newId = 'emp_eid_'+crypto.createHash('sha256').update(tenantId+':'+eid).digest('hex').slice(0,32);
+    }
     
     // Determine sequential code if not passed
     let code = body.employee_code;

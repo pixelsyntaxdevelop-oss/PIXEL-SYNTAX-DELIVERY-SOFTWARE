@@ -38,6 +38,8 @@ import { masterEmployeeService, EmployeeStatsResponse } from '../../services/mas
 import { DbEmployeeMaster, DbBranch, DbProject, DbVehicle, DbSimCardMaster, DbDepartment, DbAsset, DbVisaContractorType, DbVendorCompany } from '../../types/database';
 import { AUTHORITATIVE_BRANCHES, AUTHORITATIVE_CONTRACTOR_CATEGORIES, mapToAuthoritativeBranch } from '../../lib/branches';
 import { CreateEmployeeModal } from '../employee/CreateEmployeeModal';
+import { EmployeeIdImportModal } from '../employee/EmployeeIdImportModal';
+import { EmployeeAvatar } from '../employee/EmployeeAvatar';
 import { EditEmployeeModal } from '../employee/EditEmployeeModal';
 import { ImportEmployeesModal } from '../employee/ImportEmployeesModal';
 import {
@@ -132,6 +134,7 @@ export const RidersDriversView: React.FC<RidersDriversViewProps> = ({
 
   // Modals state
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [identityModal,setIdentityModal]=useState<'import'|'photos'|null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<DbEmployeeMaster | null>(null);
   const [isBulkBranchOpen, setIsBulkBranchOpen] = useState(false);
@@ -704,6 +707,8 @@ export const RidersDriversView: React.FC<RidersDriversViewProps> = ({
             <span>Create Employee</span>
           </button>
 
+          <button type="button" onClick={()=>setIdentityModal('import')} className="px-3 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1"><Upload size={14}/> Add from Emirates ID</button>
+          <button type="button" onClick={()=>setIdentityModal('photos')} className="px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-bold">Fill Profile Photos</button>
           <button
             id="btn-import-employees"
             type="button"
@@ -1029,18 +1034,7 @@ export const RidersDriversView: React.FC<RidersDriversViewProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       />
                       <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-300 flex items-center justify-center font-bold text-sm shrink-0 border border-blue-100 dark:border-blue-900/50 overflow-hidden">
-                        {emp.photo_document_id || (emp.photo && !emp.photo.includes('unsplash.com')) ? (
-                          <img
-                            src={`/api/erp/master-employees/${emp.id}/photo-file`}
-                            alt=""
-                            className="w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                        ) : (
-                          (emp.first_name || emp.full_name || 'E')[0].toUpperCase()
-                        )}
+                        <EmployeeAvatar employee={emp}/>
                       </div>
                       <div className="min-w-0">
                         <div className="font-bold text-slate-900 dark:text-white text-sm truncate">
@@ -1285,18 +1279,7 @@ export const RidersDriversView: React.FC<RidersDriversViewProps> = ({
                       <td className="p-3">
                         <div className="flex items-center gap-2.5">
                           <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-300 flex items-center justify-center font-bold text-xs shrink-0 border border-blue-100 dark:border-blue-900/50 overflow-hidden">
-                            {emp.photo_document_id || (emp.photo && !emp.photo.includes('unsplash.com')) ? (
-                              <img
-                                src={`/api/erp/master-employees/${emp.id}/photo-file`}
-                                alt=""
-                                className="w-full h-full object-cover"
-                                onError={(e) => {
-                                  (e.target as HTMLElement).style.display = 'none';
-                                }}
-                              />
-                            ) : (
-                              (emp.first_name || emp.full_name || 'E')[0].toUpperCase()
-                            )}
+                            <EmployeeAvatar employee={emp}/>
                           </div>
                           <div>
                             <span className="font-bold text-slate-900 dark:text-white block hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
@@ -1570,6 +1553,7 @@ export const RidersDriversView: React.FC<RidersDriversViewProps> = ({
         </div>
       )}
 
+      {identityModal&&<EmployeeIdImportModal mode={identityModal} onClose={()=>setIdentityModal(null)} onSaved={()=>{fetchEmployees();fetchStats();}}/>}
       {/* CREATE EMPLOYEE MODAL */}
       <CreateEmployeeModal
         isOpen={isCreateModalOpen}

@@ -24,6 +24,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { masterEmployeeService } from '../../services/masterEmployeeService';
+import { EmployeeIdImportModal } from '../employee/EmployeeIdImportModal';
 import { clientStorageService } from '../../services/fileStorageService';
 import {
   DbEmployeeMaster,
@@ -97,6 +98,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
 
   // Section 1: Personal Details
   const [fullName, setFullName] = useState('');
+  const [eidImporter,setEidImporter]=useState(false);
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [emiratesIdNumber, setEmiratesIdNumber] = useState('');
@@ -604,7 +606,7 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-base font-bold text-slate-900 dark:text-white">Create Employee</h1>
+            <h1 className="text-base font-bold text-slate-900 dark:text-white">Create Employee</h1><button type="button" onClick={()=>setEidImporter(true)} className="mt-1 px-3 py-1.5 rounded bg-emerald-600 text-white text-xs font-bold"><Upload size={14} className="inline"/> Add from Emirates ID</button>
             <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
               Master Record
             </span>
@@ -682,6 +684,8 @@ export const CreateEmployeeView: React.FC<CreateEmployeeViewProps> = ({
       )}
 
       {/* Unified Enterprise Form Card */}
+      <div className="mb-3 flex items-center gap-2"><button type="button" onClick={()=>setEidImporter(true)} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-bold">Add from Emirates ID</button><span className="text-xs text-slate-500">Read ID and review the employee before saving.</span></div>
+      {eidImporter&&<EmployeeIdImportModal mode="import" onClose={()=>setEidImporter(false)} onSaved={()=>void handleRefreshNextCode()}/>}
       <form onSubmit={handleSubmit} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 shadow-xs space-y-6">
         {/* SECTION 1: PERSONAL DETAILS */}
         <div>
