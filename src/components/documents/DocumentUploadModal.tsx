@@ -6,6 +6,7 @@ import { DbDocumentType, DbEntityDocument } from '../../types/database';
 import { DocumentFilePreview } from './DocumentFilePreview';
 import { folderHasSides, readFolderEids, folderSlotConflicts, folderMime, type FolderMatch } from './folderDocumentMatching';
 import { createFolderReader } from './folderDocumentOCR';
+import { autoEmployeePortrait } from './autoEmployeePortrait';
 import { masterEmployeeService } from '../../services/masterEmployeeService';
 type FolderReviewItem = { file: File; label?: string; reason?: string; assigned: boolean };
 
@@ -228,8 +229,14 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         }catch(e:any){update(entry.index,{reason:'Upload failed: '+(e?.message||'Choose folder again to retry')});}
       }
       if(scanId!==folderScanId.current)return;
-      setProgress(completed+' uploaded automatically · '+(selected.length-completed)+' not uploaded');
-      if(completed)onSuccess({uploaded:completed});
+      setProgress('Checking saved documents for a clear profile photo…');
+      // Close the folder OCR worker before opening a second reader for portrait extraction.
+      if(reader){await reader.close().catch(()=>{});reader=undefined;}
+      let photo:'saved'|'existing'|'unavailable'='unavailable';
+      try{photo=await autoEmployeePortrait(profile,types);}catch{/* Document uploads remain successful. */}
+      if(scanId!==folderScanId.current)return;
+      setProgress(completed+' uploaded automatically · '+(selected.length-completed)+' not uploaded'+(photo==='saved'?' · Profile photo added':photo==='existing'?' · Profile photo already exists':' · No clear verified portrait found'));
+      if(completed||photo==='saved')onSuccess({uploaded:completed,profilePhotoSaved:photo==='saved'});
     } catch (e: any) {
       if (scanId === folderScanId.current) {setError(e?.message || 'Folder could not be read.');setProgress(completed+' uploaded');if(completed)onSuccess({uploaded:completed});}
     } finally {
@@ -317,9 +324,14 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         failures.push(`${existing.document_type_name || existing.document_type_id}: ${e?.message || 'Expiry save failed'}`);
       }
     }
+    let photoSaved=false;
+    if(mode==='Employee'&&completed>0){
+      setProgress('Checking documents for a profile photo…');
+      try{const profile=await masterEmployeeService.getMasterEmployeeById(employee.id);if(profile?.id===employee.id)photoSaved=(await autoEmployeePortrait(profile,types))==='saved';}catch{/* The original saved documents remain intact. */}
+    }
     setSaving(false);
-    setProgress('');
-    if (completed) onSuccess({ uploaded: completed });
+    setProgress(photoSaved?'Profile photo saved':'');
+    if (completed) onSuccess({ uploaded: completed, profilePhotoSaved:photoSaved });
     if (failures.length) {
       setError(`${completed} saved. ${failures.join(' | ')}. Failed files are still selected; retry Save.`);
     } else {
