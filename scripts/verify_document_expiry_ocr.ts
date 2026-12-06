@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { resolveFolderDocument } from '../src/components/documents/folderDocumentMatching';
-import { extractDocumentExpiry,expiryStatusText } from '../src/components/documents/documentExpiry';
+import { extractDocumentExpiry,extractSpatialExpiry,expiryStatusText } from '../src/components/documents/documentExpiry';
 const types=[{id:'dt_eid',name:'Emirates ID'},{id:'dt_passport',name:'Passport Copy'},{id:'dt_visa',name:'Residence Visa'},{id:'dt_labor',name:'Labour Card'}];
 const eid='United Arab Emirates Resident Identity Card\nID Number 784-1990-1234567-1\nDate of Birth 01/01/1990\nExpiry Date\n10/12/2030';
 assert.equal(resolveFolderDocument('EID.pdf',eid,'application/pdf',types)?.key,'dt_eid:pdf');
@@ -31,3 +31,10 @@ assert.equal(expiryStatusText('2026-12-20',new Date('2026-12-06T08:00:00Z')),'Ex
 assert.equal(expiryStatusText('2026-12-01',new Date('2026-12-06T08:00:00Z')),'Expired (5 days ago)');
 assert.equal(expiryStatusText('2030-12-20',new Date('2026-12-06T08:00:00Z')).startsWith('Valid ('),true);
 console.log('23 document recognition, expiry and status regression checks passed');
+
+const word=(text:string,x0:number,y0:number,x1:number,y1:number)=>({text,confidence:95,bbox:{x0,y0,x1,y1}});
+const visaWords=[word('29/03/2028',20,20,115,38),word('30/03/2026',240,20,335,38),word('Expiry',25,46,71,64),word('Date',75,46,109,64),word('Issue',245,46,290,64),word('Date',298,46,332,64)];
+assert.equal(extractSpatialExpiry(visaWords),'2028-03-29');
+assert.equal(extractSpatialExpiry([word('Issue',20,20,80,40),word('01/01/2024',90,20,190,40)]),'');
+assert.equal(extractSpatialExpiry([word('Expiry',20,20,80,40),word('01/01/2030',90,20,190,40)]),'2030-01-01');
+console.log('Spatial date-label checks passed');
