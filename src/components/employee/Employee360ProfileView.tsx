@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { EmployeeEditModal } from './EmployeeEditModal';
+import { EmployeeAvatar } from './EmployeeAvatar';
 import {
   Users,
   Briefcase,
@@ -548,18 +549,7 @@ export const Employee360ProfileView: React.FC<Employee360ProfileViewProps> = ({
 
           {/* Profile Photo / Neutral Initials Badge */}
           <div className="w-12 h-12 rounded-xl overflow-hidden bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900/50 flex items-center justify-center font-bold text-base text-blue-600 dark:text-blue-300 shrink-0">
-            {employee.photo_document_id || (employee.photo && !employee.photo.includes('unsplash.com')) ? (
-              <img
-                src={`/api/erp/master-employees/${employee.id}/photo-file`}
-                alt={employee.full_name}
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
-            ) : (
-              (employee.first_name || employee.full_name || 'E')[0].toUpperCase()
-            )}
+            <EmployeeAvatar employee={employee}/>
           </div>
 
           <div>

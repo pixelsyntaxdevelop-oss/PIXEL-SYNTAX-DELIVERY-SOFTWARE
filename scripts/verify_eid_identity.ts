@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {parseIdentityText,normalizeEid,formatEid,isValidEid,validDate} from '../src/components/employee/eidIdentity';
+const id='784-1990-1234567-1';
+assert.equal(normalizeEid(id),'784199012345671');
+assert.equal(formatEid('784199012345671'),id);
+assert.equal(isValidEid(id),true);
+assert.equal(isValidEid('784123'),false);
+assert.equal(validDate('2028-02-29'),true);
+assert.equal(validDate('2027-02-29'),false);
+assert.deepEqual(parseIdentityText('Name: Test Person\nID Number: '+id+'\nExpiry Date: 30/12/2028'),{name:'Test Person',eid:id,expiry:'2028-12-30',ambiguous:false});
+assert.equal(parseIdentityText(id+'\n784-1991-1234567-1').ambiguous,true);
+assert.equal(parseIdentityText('Date of Birth 01/01/1990').expiry,'');
+assert.equal(parseIdentityText('Name:\nTest Person').name,'Test Person');
+console.log('10 Emirates ID parsing checks passed');
