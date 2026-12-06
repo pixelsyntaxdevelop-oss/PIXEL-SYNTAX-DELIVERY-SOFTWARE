@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {dominantPortrait,verifiesPortraitSource} from '../src/components/documents/portraitIdentity';
+const e={full_name:'EXAMPLE TEST PERSON',emirates_id_number:'784-1990-1234567-1'};
+assert.equal(verifiesPortraitSource('Name: Example Test Person',e),true);
+assert.equal(verifiesPortraitSource('Name: Different Person 784-1990-1234567-1',e),true);
+assert.equal(verifiesPortraitSource('Name: Example Test Person 784-1990-1234567-2',e),false);
+assert.equal(verifiesPortraitSource('Example Person',e),false);
+assert.equal(verifiesPortraitSource('784-1990-1234567-1 784-1990-1234567-2',e),false);
+const main={box:{x:50,y:100,width:120,height:150},score:.95};
+const ghost={box:{x:450,y:300,width:50,height:60},score:.65};
+const box=dominantPortrait([main,ghost],700,450);
+assert.ok(box&&box.x>=0&&box.y>=0&&box.x+box.width<=700&&box.y+box.height<=450);
+assert.equal(dominantPortrait([main,{...main,box:{...main.box,x:400}}],700,450),undefined);
+assert.equal(dominantPortrait([{...main,score:.2}],700,450),undefined);
+assert.equal(dominantPortrait([],700,450),undefined);
+console.log('9 identity and safe portrait crop checks passed');
