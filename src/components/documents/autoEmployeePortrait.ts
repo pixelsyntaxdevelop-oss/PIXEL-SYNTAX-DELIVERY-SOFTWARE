@@ -2,9 +2,10 @@ import type { DbEmployeeMaster, DbEntityDocument, DbDocumentType } from '../../t
 import { documentService } from '../../services/documentService';
 import { clientStorageService } from '../../services/fileStorageService';
 import { createFolderReader } from './folderDocumentOCR';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 const photoId='dt_photo';
+type LocalSource={file:File;text:string;typeId:string;side?:string};
 const eidTypes=new Set(['dt_eid','dt_emirates_id']);
 const sources=new Set(['dt_eid','dt_emirates_id','dt_labor','dt_work_permit','dt_passport','dt_visa','dt_dl','dt_license']);
 import { verifiesPortraitSource, dominantPortrait } from './portraitIdentity';
@@ -51,7 +52,7 @@ async function cropCanvas(base:HTMLCanvasElement):Promise<{file:File;quality:num
 }
 async function extractPortrait(file:File){
   if(file.type==='application/pdf'){
-    const pdfjs=await import('pdfjs-dist');pdfjs.GlobalWorkerOptions.workerSrc=pdfWorkerUrl;
+    const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc=pdfWorkerUrl;
     const task=pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())});
     try{
       const pdf=await task.promise;
@@ -67,12 +68,28 @@ async function extractPortrait(file:File){
   }
 }
 const score=(d:DbEntityDocument)=>eidTypes.has(d.document_type_id)?0:d.document_type_id==='dt_labor'||d.document_type_id==='dt_work_permit'?1:d.document_type_id==='dt_passport'?2:3;
-export async function autoEmployeePortrait(employee:DbEmployeeMaster,types:DbDocumentType[]):Promise<'saved'|'existing'|'unavailable'>{
+export async function autoEmployeePortrait(employee:DbEmployeeMaster,types:DbDocumentType[],localSources:LocalSource[]=[]):Promise<'saved'|'existing'|'unavailable'>{
   const type=types.find(t=>t.id===photoId&&t.is_active!==false);if(!type)return 'unavailable';
-  const get=()=>documentService.getDocuments({entityType:'Employee',entityId:employee.id,pageSize:500});
-  const docs=(await get()).documents.filter(d=>!d.is_archived&&d.status!=='ARCHIVED'&&d.entity_id===employee.id);
-  if(docs.some(d=>d.document_type_id===photoId))return 'existing';
-  const candidates=docs.filter(d=>sources.has(d.document_type_id)&&!/^back__/i.test(d.current_file_name||'')).sort((a,b)=>score(a)-score(b)).slice(0,8);
+  const getPhoto=()=>documentService.getDocuments({entityType:'Employee',entityId:employee.id,documentTypeId:photoId,pageSize:10});
+  const hasPhoto=async()=>(await getPhoto()).documents.some(d=>!d.is_archived&&d.document_type_id===photoId);
+  if(await hasPhoto())return 'existing';
+  const save=async(file:File)=>{
+    if(await hasPhoto())return 'existing' as const;
+    const saved=await clientStorageService.uploadDocumentDirectly(file,{entityType:'Employee',entityId:employee.id,entityName:employee.full_name,documentTypeId:type.id,documentTypeName:type.name,description:'Original portrait extracted from verified employee document'});
+    if(!saved.document?.id)return 'unavailable' as const;
+    window.dispatchEvent(new Event('employee-profile-photo-saved'));return 'saved' as const;
+  };
+  const rank=(id:string)=>eidTypes.has(id)?0:id==='dt_labor'||id==='dt_work_permit'?1:id==='dt_passport'?2:3;
+  // Reuse OCR results already obtained from this upload, without downloading or reading the same documents again.
+  for(const item of localSources.filter(s=>sources.has(s.typeId)&&s.side!=='back').sort((a,b)=>rank(a.typeId)-rank(b.typeId))){
+    try{
+      if(!verifiesPortraitSource(item.text,employee,item.typeId==='dt_passport'))continue;
+      const portrait=await extractPortrait(item.file);if(!portrait)continue;
+      const status=await save(portrait.file);if(status!=='unavailable')return status;
+    }catch{/* Try another verified original. */}
+  }
+  const docs=(await documentService.getDocuments({entityType:'Employee',entityId:employee.id,pageSize:500})).documents.filter(d=>!d.is_archived&&d.status!=='ARCHIVED'&&d.entity_id===employee.id);
+  const candidates=docs.filter(d=>sources.has(d.document_type_id)&&!/^back__/i.test(d.current_file_name||'')).sort((a,b)=>score(a)-score(b)).slice(0,3);
   if(!candidates.length)return 'unavailable';
   const reader=await createFolderReader();
   try{
@@ -81,16 +98,12 @@ export async function autoEmployeePortrait(employee:DbEmployeeMaster,types:DbDoc
         const auth=await clientStorageService.getAuthorizedReadUrl(d.id);const r=await fetch(auth.readUrl);if(!r.ok)continue;
         const file=new File([await r.blob()],auth.fileName,{type:auth.mimeType});
         const recognized=await reader.read(file,types);
-        // Source must match its actual saved category, and be tied to this employee by ID or full name.
         const actual=recognized.match?.key.split(':')[0];
-        const sameType=actual===d.document_type_id || (['dt_labor','dt_work_permit'].includes(actual||'')&&['dt_labor','dt_work_permit'].includes(d.document_type_id));
+        const sameType=actual===d.document_type_id||(['dt_labor','dt_work_permit'].includes(actual||'')&&['dt_labor','dt_work_permit'].includes(d.document_type_id));
         if(!recognized.match||!sameType||recognized.match.key.endsWith(':back')||!verifiesPortraitSource(recognized.text,employee,actual==='dt_passport'))continue;
         const portrait=await extractPortrait(file);if(!portrait)continue;
-        if((await get()).documents.some(p=>!p.is_archived&&p.document_type_id===photoId))return 'existing';
-        const saved=await clientStorageService.uploadDocumentDirectly(portrait.file,{entityType:'Employee',entityId:employee.id,entityName:employee.full_name,documentTypeId:type.id,documentTypeName:type.name,description:'Original portrait extracted from verified employee document'});
-        if(!saved.document?.id)continue;
-        window.dispatchEvent(new Event('employee-profile-photo-saved'));return 'saved';
-      }catch{/* Try another verified document; no portrait is fabricated. */}
+        const status=await save(portrait.file);if(status!=='unavailable')return status;
+      }catch{/* Try another verified document. */}
     }
     return 'unavailable';
   }finally{await reader.close().catch(()=>{});}

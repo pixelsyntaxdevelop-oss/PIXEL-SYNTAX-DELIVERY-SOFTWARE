@@ -1623,15 +1623,15 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
     if (error || !company) return jsonResponse({ error: 'Company not found' }, 404);
     return jsonResponse([{ id: company.id, entityId: company.id, name: company.name, code: company.code, type: 'Company' }]);
   }
-  const today = new Date().toISOString().slice(0,10);
-  const dateIn = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0,10);
+  const today = new Date(Date.now()+4*3600000).toISOString().slice(0,10);
+  const dateIn = (days: number) => new Date(Date.now()+4*3600000+days*86400000).toISOString().slice(0,10);
   if (isScopedExpiry) {
     const kind = url.searchParams.get('entityType')!;
-    const base = () => supabase.from('entity_documents').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId).eq('is_archived', false).eq('entity_type', kind);
+    const base = () => supabase.from('entity_documents').select('id', { count: 'exact', head: true }).eq('tenant_id', tenantId).eq('is_archived', false).eq('entity_type', kind).neq('document_type_id','dt_photo');
     const results = await Promise.all([base(), base().lt('expiry_date',today), ...[7,15,30,60,90].map(days => base().gte('expiry_date',today).lte('expiry_date',dateIn(days))), base().gt('expiry_date',dateIn(30)), base().is('expiry_date',null)]);
     if (results.some(r => r.error)) return jsonResponse({error:'Could not load category expiry counts'},500);
     const [totalDocuments,expired,expiring7Days,expiring15Days,expiring30Days,expiring60Days,expiring90Days,valid,noExpiry] = results.map(r => r.count || 0);
-    return jsonResponse({totalDocuments,expired,expiring7Days,expiring15Days,expiring30Days,expiring60Days,expiring90Days,valid: valid+noExpiry,noExpiry});
+    return jsonResponse({totalDocuments,expired,expiring7Days,expiring15Days,expiring30Days,expiring60Days,expiring90Days,valid,noExpiry});
   }
   if (request.method === 'GET' && cleanPath === '/api/erp/documents') {
     let query = supabase.from('entity_documents').select('*', { count: 'exact' })
@@ -1642,12 +1642,21 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
     if (entityType) query = query.eq('entity_type', entityType);
     if (entityId) query = query.eq('entity_id', entityId);
     if (documentTypeId) query = query.eq('document_type_id', documentTypeId);
+    else query = query.neq('document_type_id','dt_photo'); // Portraits remain available only via explicit profile lookup.
+    if (url.searchParams.get('missingExpiry')==='1') query=query.is('expiry_date',null);
     const expiryRange = url.searchParams.get('expiryRange') || '';
     const statusFilter = url.searchParams.get('status');
-    if (statusFilter) query = query.eq('status', statusFilter);
+    if (statusFilter && !expiryRange) query = query.eq('status', statusFilter);
     if (expiryRange === 'EXPIRED') query = query.lt('expiry_date',today);
-    else if (expiryRange === 'VALID') query = query.or('expiry_date.is.null,expiry_date.gt.' + dateIn(30));
+    else if (expiryRange === 'VALID') query = query.gt('expiry_date',dateIn(30));
     else if (/^(7|15|30|60|90)_DAYS$/.test(expiryRange)) query = query.gte('expiry_date',today).lte('expiry_date',dateIn(Number(expiryRange.split('_')[0])));
+    const bucket=url.searchParams.get('expiryBucket');
+    if(bucket==='0_15')query=query.gte('expiry_date',today).lte('expiry_date',dateIn(15));
+    else if(bucket==='16_30')query=query.gte('expiry_date',dateIn(16)).lte('expiry_date',dateIn(30));
+    else if(bucket==='31_40')query=query.gte('expiry_date',dateIn(31)).lte('expiry_date',dateIn(40));
+    else if(bucket==='DUE_40')query=query.gte('expiry_date',today).lte('expiry_date',dateIn(40));
+    else if(bucket==='EXPIRED')query=query.lt('expiry_date',today);
+    else if(bucket==='VALID')query=query.gt('expiry_date',dateIn(40));
     // Keep the search inside the authenticated tenant query, before pagination.
     const search = (url.searchParams.get('search') || '').trim().replace(/[%,().\\]/g, ' ').trim();
     if (search) query = query.or(`entity_name.ilike.%${search}%,document_type_name.ilike.%${search}%,document_number.ilike.%${search}%`);
@@ -1673,7 +1682,7 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
         ...d,
         current_file_name: byDoc.get(d.id)?.file_name || '',
         current_mime_type: byDoc.get(d.id)?.mime_type || '',
-        days_remaining: d.expiry_date ? Math.ceil((new Date(`${d.expiry_date}T23:59:59Z`).getTime() - Date.now()) / 86400000) : null,
+        days_remaining: d.expiry_date ? Math.round((Date.parse(d.expiry_date)-Date.parse(today))/86400000) : null,
       })),
       total: count || 0, page, pageSize, totalPages: Math.ceil((count || 0) / pageSize),
     });
@@ -1722,14 +1731,25 @@ async function handleEmployeeDocumentWorkerRoutes(request: Request, env: any, cl
     if (expiryDate && !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
       return jsonResponse({ error: 'Expiry date must be YYYY-MM-DD' }, 400);
     }
-    const status = expiryDate ? (new Date(`${expiryDate}T23:59:59Z`).getTime() < Date.now() ? 'EXPIRED' : 'VALID') : 'NO_EXPIRY';
-    const { data, error } = await supabase.from('entity_documents')
+    if(expiryDate&&(!Number.isFinite(Date.parse(expiryDate))||new Date(expiryDate).toISOString().slice(0,10)!==expiryDate))return jsonResponse({error:'Invalid expiry date'},400);
+    const status = expiryDate ? (expiryDate < today ? 'EXPIRED' : 'VALID') : 'NO_EXPIRY';
+    let update = supabase.from('entity_documents')
       .update({ expiry_date: expiryDate, status, updated_at: new Date().toISOString() })
-      .eq('id', documentId).eq('tenant_id', tenantId)
-      .eq('is_archived', false).select('*').maybeSingle();
-    if (error) return jsonResponse({ error: error.message }, 500);
-    if (!data) return jsonResponse({ error: 'Document not found' }, 404);
-    return jsonResponse(data, 200);
+      .eq('id', documentId).eq('tenant_id', tenantId).eq('is_archived', false);
+    // Background OCR may fill a blank date but cannot overwrite an existing/manual date.
+    if(body?.onlyIfMissing===true)update=update.is('expiry_date',null);
+    const {data,error}=await update.select('*').maybeSingle();
+    if(error)return jsonResponse({error:error.message},500);
+    if(!data&&body?.onlyIfMissing===true){
+      const {data:existing,error:existingError}=await supabase.from('entity_documents').select('*').eq('id',documentId).eq('tenant_id',tenantId).eq('is_archived',false).maybeSingle();
+      if(existingError)return jsonResponse({error:existingError.message},500);
+      if(existing)return jsonResponse(existing,200);
+    }
+    if(!data)return jsonResponse({error:'Document not found'},404);
+    // Mirror the date in the current version (historical versions are unchanged).
+    const {error:versionError}=await supabase.from('document_versions').update({expiry_date:expiryDate}).eq('tenant_id',tenantId).eq('document_id',documentId).eq('is_current',true);
+    if(versionError)console.warn('Current version expiry could not be synced',versionError.message);
+    return jsonResponse(data,200);
   }
 
   if (request.method === 'POST' && (cleanPath === uploadPath || cleanPath === vehicleUploadPath || cleanPath === companyUploadPath)) {

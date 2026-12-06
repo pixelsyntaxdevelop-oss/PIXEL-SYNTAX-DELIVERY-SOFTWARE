@@ -310,8 +310,8 @@ export const clientStorageService = {
    * 5. Upload binary directly
    * 6. Finalize metadata in Supabase
    */
-  async updateDocumentExpiry(documentId: string, expiryDate: string): Promise<DbEntityDocument> {
-    const res = await apiClient.patch<DbEntityDocument>(`/api/erp/storage/document-expiry/${encodeURIComponent(documentId)}`, { expiryDate });
+  async updateDocumentExpiry(documentId: string, expiryDate: string, onlyIfMissing=false): Promise<DbEntityDocument> {
+    const res = await apiClient.patch<DbEntityDocument>(`/api/erp/storage/document-expiry/${encodeURIComponent(documentId)}`, { expiryDate, onlyIfMissing });
     if (res.error || !res.data) throw new Error(res.error || 'Document expiry could not be saved');
     return res.data;
   },

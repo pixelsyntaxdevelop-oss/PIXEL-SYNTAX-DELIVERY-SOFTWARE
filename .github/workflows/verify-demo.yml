@@ -12,4 +12,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - run: npx tsx scripts/verify_folder_content_ocr.ts
+      - run: npx tsx scripts/verify_document_expiry_ocr.ts
       - run: npm run build
