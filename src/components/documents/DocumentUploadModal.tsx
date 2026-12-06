@@ -4,7 +4,9 @@ import { documentService, EntitySearchResult } from '../../services/documentServ
 import { clientStorageService, MAX_FILE_SIZE_BYTES } from '../../services/fileStorageService';
 import { DbDocumentType, DbEntityDocument } from '../../types/database';
 import { DocumentFilePreview } from './DocumentFilePreview';
-import { matchFolderDocument, folderSlotConflicts, folderMime, type FolderMatch } from './folderDocumentMatching';
+import { folderHasSides, readFolderEids, folderSlotConflicts, folderMime, type FolderMatch } from './folderDocumentMatching';
+import { createFolderReader } from './folderDocumentOCR';
+import { masterEmployeeService } from '../../services/masterEmployeeService';
 type FolderReviewItem = { file: File; label?: string; reason?: string; assigned: boolean };
 
 interface DocumentUploadModalProps {
@@ -19,8 +21,8 @@ interface DocumentUploadModalProps {
   lang?: 'EN' | 'AR';
 }
 
-const priority = ['dt_eid', 'dt_passport', 'dt_labor', 'dt_visa', 'dt_dl', 'dt_mulkiya'];
-const hasSides = (id: string) => ['dt_eid', 'dt_dl', 'dt_mulkiya'].includes(id);
+const priority = ['dt_eid', 'dt_emirates_id', 'dt_passport', 'dt_labor', 'dt_visa', 'dt_dl', 'dt_license', 'dt_mulkiya'];
+const hasSides = folderHasSides;
 const slotOf = (doc: DbEntityDocument): 'pdf' | 'front' | 'back' => {
   const name = doc.current_file_name || '';
   if ((doc as any).current_mime_type === 'application/pdf' || /\.pdf$/i.test(name)) return 'pdf';
@@ -161,88 +163,79 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
   };
 
 
-  const availableFolderSlots = () => types.flatMap(type =>
-    (hasSides(type.id) ? ['pdf', 'front', 'back'] : ['file']).map(slot => ({
-      key: type.id + ':' + slot,
-      label: labelFor(type) + (slot === 'file' ? '' : ' — ' + slot.toUpperCase()),
-      accepts: slot === 'pdf' ? ['application/pdf'] : slot === 'file' ? ['application/pdf', 'image/jpeg', 'image/png'] : ['image/jpeg', 'image/png'],
-    }))
-  );
-  const occupiedFolderSlots = () => [
-    ...Object.keys(files),
-    ...docs.map(doc => doc.document_type_id + ':' + (hasSides(doc.document_type_id) ? slotOf(doc) : 'file')),
-  ];
-
-  const readPdfText = async (file: File) => {
-    let task: any;
-    try {
-      const pdfjs = await import('pdfjs-dist');
-      pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
-      task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-      const pdf = await task.promise;
-      let text = '';
-      for (let pageNumber = 1; pageNumber <= Math.min(2, pdf.numPages); pageNumber++) {
-        const page = await pdf.getPage(pageNumber);
-        const content = await page.getTextContent();
-        text += ' ' + content.items.map(item => 'str' in item ? item.str : '').join(' ');
-      }
-      return text;
-    } catch { return ''; }
-    finally { if (task) await task.destroy().catch(() => {}); }
-  };
-
   const scanFolder = async (selected: File[]) => {
     if (!employee || !docsReady || loading || loadingDocs || saving || scanningFolder || !selected.length) return;
     if (selected.length > 150) { setError('Choose one employee folder with at most 150 files.'); return; }
     const scanId = ++folderScanId.current;
-    setScanningFolder(true);
-    setError('');
-    setFolderReview([]);
+    setScanningFolder(true); setError(''); setProgress('Reading documents…');
+    setFolderReview(selected.map(file=>({file,reason:'Waiting to read',assigned:false})));
+    let reader: Awaited<ReturnType<typeof createFolderReader>>|undefined;
+    let completed=0;
     try {
-      const inspected: { file: File; match?: FolderMatch; reason?: string }[] = [];
-      for (const raw of selected) {
+      // Keep each folder tied to the employee originally selected, and fail closed if the record disappears.
+      const profile=await masterEmployeeService.getMasterEmployeeById(employee.id);
+      if(!profile || profile.id!==employee.id)throw new Error('Employee record could not be verified. No files uploaded.');
+      const expected=String(profile.emirates_id_number||'').replace(/\D/g,'');
+      reader=await createFolderReader();
+      const inspected:{file:File;match?:FolderMatch;reason?:string;confidence:number;index:number}[]=[];
+      const update=(index:number,patch:Partial<FolderReviewItem>)=> {
+        if(scanId===folderScanId.current)setFolderReview(rows=>rows.map((row,i)=>i===index?{...row,...patch}:row));
+      };
+      for (let index=0;index<selected.length;index++) {
         if (scanId !== folderScanId.current) return;
-        const mime = folderMime(raw);
+        const raw=selected[index];const mime=folderMime(raw);
+        setProgress('Reading '+(index+1)+' / '+selected.length+': '+raw.name);
+        update(index,{reason:'Reading actual document…'});
         if (!mime || !raw.size || raw.size > MAX_FILE_SIZE_BYTES) {
-          inspected.push({ file: raw, reason: !mime ? 'Unsupported format' : !raw.size ? 'Empty file' : 'Over 10 MB' });
-          continue;
+          const reason=!mime?'Unsupported format':!raw.size?'Empty file — extract or download it first':'Over 10 MB';
+          inspected.push({file:raw,reason,confidence:0,index});update(index,{reason});continue;
         }
-        const file = raw.type === mime ? raw : new File([raw], raw.name, { type: mime });
-        let match = matchFolderDocument(file.name, mime, types);
-        if (!match && mime === 'application/pdf') match = matchFolderDocument(file.name, mime, types, await readPdfText(file));
-        inspected.push({ file, match, reason: match ? undefined : 'Document type or side unclear' });
+        const file=raw.type===mime?raw:new File([raw],raw.name,{type:mime});
+        try{
+          const result=await reader.read(file,types);
+          const ids=readFolderEids(result.text);
+          const mismatch=ids.length>1 || (expected.length===15&&ids.length===1&&ids[0]!==expected);
+          const reason=mismatch?'Identity number does not match selected employee — not uploaded':!result.match?'Document type could not be identified from its contents — not uploaded':undefined;
+          inspected.push({file,match:result.match,reason,confidence:result.confidence,index});
+          update(index,{label:result.match?.label,reason:reason||'Recognized — waiting to upload'});
+        }catch(e:any){
+          const reason='Could not open/read file: '+(e?.message||'Check that it is extracted and available on this device');
+          inspected.push({file,reason,confidence:0,index});update(index,{reason});
+        }
       }
-      const occupied = occupiedFolderSlots();
-      const next = { ...files };
-      const review: FolderReviewItem[] = [];
-      inspected.forEach((entry, index) => {
-        const { file, match } = entry;
-        let reason = entry.reason;
-        if (match && occupied.some(key => folderSlotConflicts(key, match.key))) reason = 'Slot already saved or selected — not replaced';
-        if (match && !reason && inspected.some((other, i) => i !== index && other.match && folderSlotConflicts(other.match.key, match.key))) reason = 'Multiple files match this slot — review manually';
-        if (match && !reason) {
-          const slot = match.key.split(':')[1];
-          next[match.key] = slot === 'front' || slot === 'back' ? new File([file], slot + '__' + file.name, { type: file.type }) : file;
-        }
-        review.push({ file, label: match?.label, reason, assigned: !reason && !!match });
-      });
       if (scanId !== folderScanId.current) return;
-      setFiles(next);
-      setFolderReview(review);
+      // Re-read current storage immediately before auto-upload. Never overwrite a saved document.
+      const latest=await documentService.getDocuments({entityType:mode,entityId:employee.id,pageSize:500});
+      const active=latest.documents.filter(d=>!d.is_archived&&d.status!=='ARCHIVED');
+      setDocs(active);
+      const occupied=[...Object.keys(files),...active.map(d=>d.document_type_id+':'+(hasSides(d.document_type_id)?slotOf(d):'file'))];
+      const candidates=inspected.filter(x=>x.match&&!x.reason).sort((a,b)=>b.confidence-a.confidence||a.index-b.index);
+      for(const entry of candidates){
+        if(scanId!==folderScanId.current)return;
+        const match=entry.match!;
+        if(occupied.some(key=>folderSlotConflicts(key,match.key))){update(entry.index,{reason:'Already saved or another scan selected for this document — not replaced'});continue;}
+        const [typeId,slot]=match.key.split(':');const type=types.find(t=>t.id===typeId);
+        if(!type){update(entry.index,{reason:'Document type unavailable'});continue;}
+        const file=slot==='front'||slot==='back'?new File([entry.file],slot+'__'+entry.file.name,{type:entry.file.type}):entry.file;
+        update(entry.index,{reason:'Uploading '+match.label+'…'});
+        setProgress('Uploading '+match.label+' ('+(completed+1)+' completed next)');
+        try{
+          const result=await clientStorageService.uploadDocumentDirectly(file,{entity_type:mode,entity_id:employee.id,entity_name:employee.name,document_type_id:type.id,document_type_name:type.name,description:type.name+' for '+employee.name});
+          if(!result.document?.id)throw new Error('Upload not confirmed');
+          occupied.push(match.key);completed++;
+          setDocs(previous=>[result.document,...previous.filter(d=>d.id!==result.document.id)]);
+          update(entry.index,{assigned:true,label:match.label,reason:undefined});
+        }catch(e:any){update(entry.index,{reason:'Upload failed: '+(e?.message||'Choose folder again to retry')});}
+      }
+      if(scanId!==folderScanId.current)return;
+      setProgress(completed+' uploaded automatically · '+(selected.length-completed)+' not uploaded');
+      if(completed)onSuccess({uploaded:completed});
     } catch (e: any) {
-      if (scanId === folderScanId.current) setError(e?.message || 'Folder could not be read. You can still choose individual files.');
+      if (scanId === folderScanId.current) {setError(e?.message || 'Folder could not be read.');setProgress(completed+' uploaded');if(completed)onSuccess({uploaded:completed});}
     } finally {
+      if(reader)await reader.close().catch(()=>{});
       if (scanId === folderScanId.current) setScanningFolder(false);
     }
-  };
-
-  const assignFolderFile = (index: number, key: string) => {
-    const row = folderReview[index];
-    if (!row || row.assigned || !key || occupiedFolderSlots().some(slot => folderSlotConflicts(slot, key))) return;
-    const option = availableFolderSlots().find(slot => slot.key === key && slot.accepts.includes(row.file.type));
-    if (!option || row.file.size > MAX_FILE_SIZE_BYTES || !row.file.size) return;
-    selectFile(key, row.file);
-    setFolderReview(previous => previous.map((item, i) => i === index ? { ...item, label: option.label, reason: undefined, assigned: true } : item));
   };
 
   const saveAll = async () => {
@@ -368,12 +361,12 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="font-bold text-sm">Smart Folder Upload</h4>
-                <p className="text-xs text-slate-500">Select only {employee.name}'s folder. Recognized files go to their boxes; review and Save All.</p>
-                <p className="text-[11px] text-slate-500">PDF, JPG, PNG · Matches filenames and readable PDF text. Existing documents are not replaced.</p>
+                <p className="text-xs text-slate-500">Select only {employee.name}'s folder. The system reads each document and uploads it to the right box automatically.</p>
+                <p className="text-[11px] text-slate-500">PDF, JPG, PNG · Reads actual image and PDF contents, even WhatsApp filenames. Existing documents are not replaced.</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <label className={'inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-bold bg-blue-600 text-white ' + (saving || scanningFolder ? 'opacity-50' : 'cursor-pointer')}>
-                  <Upload size={15}/> {scanningFolder ? 'Checking files…' : 'Choose Folder'}
+                  <Upload size={15}/> {scanningFolder ? 'Reading / uploading…' : 'Choose Folder'}
                   <input type="file" multiple {...{ webkitdirectory: '' }} className="sr-only" disabled={saving || scanningFolder} onChange={e => { const files = Array.from(e.currentTarget.files || []); e.currentTarget.value = ''; void scanFolder(files); }}/>
                 </label>
                 <label className={'inline-flex px-3 py-2 rounded-lg text-xs font-bold border border-blue-300 text-blue-700 dark:text-blue-300 ' + (saving || scanningFolder ? 'opacity-50' : 'cursor-pointer')}>
@@ -383,20 +376,17 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
               </div>
             </div>
             {!!folderReview.length && <div className="space-y-2">
-              <p className="text-xs font-bold" role="status">{folderReview.filter(row => row.assigned).length} matched · {folderReview.filter(row => !row.assigned).length} skipped / needs review. No files uploaded yet.</p>
+              <p className="text-xs font-bold" role="status">{folderReview.filter(row => row.assigned).length} uploaded · {scanningFolder ? 'Processing documents…' : folderReview.filter(row => !row.assigned).length + ' not uploaded'}</p>
               <div className="max-h-56 overflow-auto divide-y divide-slate-200 dark:divide-slate-700 rounded-lg border border-slate-200 dark:border-slate-700">
                 {folderReview.map((row, index) => <div key={index} className="p-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold break-all">{row.file.name}</p>
-                    <p className={row.assigned ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>{row.assigned ? 'Matched: ' + row.label : row.reason}</p>
+                    <p className={row.assigned ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>{row.assigned ? 'Uploaded: ' + row.label : row.reason}</p>
                   </div>
-                  {!row.assigned && folderMime(row.file) && row.file.size > 0 && row.file.size <= MAX_FILE_SIZE_BYTES && <select aria-label={'Assign ' + row.file.name} value="" disabled={saving || scanningFolder} onChange={e => assignFolderFile(index, e.target.value)} className="max-w-full rounded border px-2 py-1 bg-white dark:bg-slate-900 text-xs">
-                    <option value="">Skip / assign manually</option>
-                    {availableFolderSlots().filter(slot => slot.accepts.includes(row.file.type) && !occupiedFolderSlots().some(key => folderSlotConflicts(key, slot.key))).map(slot => <option key={slot.key} value={slot.key}>{slot.label}</option>)}
-                  </select>}
+
                 </div>)}
               </div>
-              <p className="text-[11px] text-slate-500">Missing files are ignored. Use the previews below to verify the employee and file type before saving.</p>
+              <p className="text-[11px] text-slate-500">No manual assignment or Save All required for folder uploads. Unreadable files are skipped; existing documents stay unchanged.</p>
             </div>}
           </section>}
 
@@ -463,7 +453,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         </div>
         <div className="p-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-3">
           <span className="text-xs text-slate-500">{progress || `${Object.keys(files).length} files selected`}</span>
-          <button type="button" disabled={!employee || (!Object.keys(files).length && !Object.values(expiryDirty).some(Boolean)) || saving || scanningFolder || loadingDocs} onClick={saveAll} className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-blue-600 text-white disabled:opacity-50">
+          <button type="button" disabled={!employee || (!Object.keys(files).length && !Object.values(expiryDirty).some(Boolean)) || saving || scanningFolder || loadingDocs} onClick={()=>void saveAll()} className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-blue-600 text-white disabled:opacity-50">
             {saving ? 'Uploading...' : <><Upload size={16}/> Save All Documents</>}
           </button>
         </div>
