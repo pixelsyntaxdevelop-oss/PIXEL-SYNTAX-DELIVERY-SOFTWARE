@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { handleDemoPayrollWorkerRoutes } from './server/demoPayrollWorker';
 import { tenantRows } from './server/tenantPagination';
+import { collectDocumentUploadEmployees } from './server/documentEmployeeEligibility';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { AUTHORITATIVE_MASTER_EMPLOYEES } from './server/authoritativeEmployees';
 import {
@@ -2034,13 +2035,24 @@ async function handleMasterEmployeesAndAttendance(request: Request, env: any, cl
         branchName: v.plate_emirate || '', status: v.vehicle_type || '',
       })));
     }
-    const { data, error } = await supabase.from('employees').select('*')
-      .eq('tenant_id', tenantId)
-      .eq('is_archived', false)
-      .or(`full_name.ilike.%${escaped}%,employee_code.ilike.%${escaped}%,first_name.ilike.%${escaped}%,last_name.ilike.%${escaped}%`)
-      .limit(30);
-    if (error) return jsonResponse({ error: error.message }, 500);
-    return jsonResponse((data || []).map((e: any) => ({
+    let data: any[];
+    try {
+      data = await collectDocumentUploadEmployees(async afterId => {
+        let search = supabase.from('employees').select('*')
+          .eq('tenant_id', tenantId)
+          .eq('is_archived', false)
+          .or(`full_name.ilike.%${escaped}%,employee_code.ilike.%${escaped}%,first_name.ilike.%${escaped}%,last_name.ilike.%${escaped}%`)
+          .order('id', { ascending: true })
+          .limit(100);
+        if (afterId) search = search.gt('id', afterId);
+        const { data, error } = await search;
+        if (error) throw new Error(error.message);
+        return data || [];
+      });
+    } catch (error: any) {
+      return jsonResponse({ error: error.message }, 500);
+    }
+    return jsonResponse(data.map((e: any) => ({
       id: String(e.id), entityId: String(e.id), name: e.full_name || [e.first_name, e.last_name].filter(Boolean).join(' ') || e.employee_code,
       type: 'Employee', code: e.employee_code || '', branchName: e.branch_name || '',
       projectName: e.project_name || '', phone: e.personal_mobile || e.company_mobile || '', status: e.current_status || '',
