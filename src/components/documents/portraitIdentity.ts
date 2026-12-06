@@ -3,7 +3,11 @@ export type Box={x:number;y:number;width:number;height:number};
 export type Detected={box:Box;score:number};
 const normalizedName=(s:string)=>s.toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim().split(/\s+/).filter(x=>x.length>=2);
 /** Identity is matched on document text only, never on facial appearance. */
-export function verifiesPortraitSource(text:string,employee:{full_name:string;emirates_id_number?:string|null}){
+export function verifiesPortraitSource(text:string,employee:{full_name:string;emirates_id_number?:string|null;passport_number?:string|null},passport=false){
+  if(passport&&employee.passport_number){
+    const expectedPassport=employee.passport_number.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if(expectedPassport.length>=5&&!text.toUpperCase().replace(/[^A-Z0-9]/g,'').includes(expectedPassport))return false;
+  }
   const ids=readFolderEids(text);
   const expected=String(employee.emirates_id_number||'').replace(/\D/g,'');
   if(ids.length>1)return false;

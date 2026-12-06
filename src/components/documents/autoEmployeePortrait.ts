@@ -13,7 +13,8 @@ function loadDetector(){
   if(!detector)detector=(async()=>{
     const api=await import('@vladmandic/face-api');
     // CPU works without WebGL and does not transmit identity images.
-    await api.tf.setBackend('cpu');await api.tf.ready();
+    const tensor=api.tf as unknown as {setBackend(name:string):Promise<boolean>;ready():Promise<void>};
+    await tensor.setBackend('cpu');await tensor.ready();
     await api.nets.tinyFaceDetector.loadFromUri('/ocr/portrait');
     return api;
   })().catch(e=>{detector=undefined;throw e;});
@@ -83,7 +84,7 @@ export async function autoEmployeePortrait(employee:DbEmployeeMaster,types:DbDoc
         // Source must match its actual saved category, and be tied to this employee by ID or full name.
         const actual=recognized.match?.key.split(':')[0];
         const sameType=actual===d.document_type_id || (['dt_labor','dt_work_permit'].includes(actual||'')&&['dt_labor','dt_work_permit'].includes(d.document_type_id));
-        if(!recognized.match||!sameType||recognized.match.key.endsWith(':back')||!verifiesPortraitSource(recognized.text,employee))continue;
+        if(!recognized.match||!sameType||recognized.match.key.endsWith(':back')||!verifiesPortraitSource(recognized.text,employee,actual==='dt_passport'))continue;
         const portrait=await extractPortrait(file);if(!portrait)continue;
         if((await get()).documents.some(p=>!p.is_archived&&p.document_type_id===photoId))return 'existing';
         const saved=await clientStorageService.uploadDocumentDirectly(portrait.file,{entityType:'Employee',entityId:employee.id,entityName:employee.full_name,documentTypeId:type.id,documentTypeName:type.name,description:'Original portrait extracted from verified employee document'});

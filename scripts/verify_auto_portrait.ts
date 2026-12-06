@@ -13,4 +13,6 @@ assert.ok(box&&box.x>=0&&box.y>=0&&box.x+box.width<=700&&box.y+box.height<=450);
 assert.equal(dominantPortrait([main,{...main,box:{...main.box,x:400}}],700,450),undefined);
 assert.equal(dominantPortrait([{...main,score:.2}],700,450),undefined);
 assert.equal(dominantPortrait([],700,450),undefined);
-console.log('9 identity and safe portrait crop checks passed');
+assert.equal(verifiesPortraitSource('Name Example Test Person Passport AB12345',{...e,passport_number:'AB12345'},true),true);
+assert.equal(verifiesPortraitSource('Name Example Test Person Passport AB54321',{...e,passport_number:'AB12345'},true),false);
+console.log('11 identity and safe portrait crop checks passed');
