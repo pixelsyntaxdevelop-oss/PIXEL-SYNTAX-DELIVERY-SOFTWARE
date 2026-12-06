@@ -1,3 +1,4 @@
+import { isDocumentUploadEmployeeEligible } from './server/documentEmployeeEligibility';
 import express, { Request, type Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
@@ -7534,6 +7535,7 @@ app.get('/api/erp/documents/search-entities', (req, res) => {
   if (!entityType || entityType === 'Employee' || entityType === 'Rider' || entityType === 'Driver') {
     const emps = isSuperAdmin ? db.masterEmployees : db.masterEmployees.filter((e) => e.tenant_id === tenantId);
     for (const emp of emps) {
+      if (!isDocumentUploadEmployeeEligible(emp)) continue;
       if (
         !query ||
         emp.full_name?.toLowerCase().includes(query) ||
