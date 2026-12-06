@@ -39,6 +39,8 @@ import { DocumentVersionHistoryModal } from '../documents/DocumentVersionHistory
 import { DocumentPreviewModal } from '../documents/DocumentPreviewModal';
 import { StorageDiagnosticsCard } from '../documents/StorageDiagnosticsCard';
 import { BulkDocumentUploadModal } from '../documents/BulkDocumentUploadModal';
+import { scanSavedExpiryDates } from '../documents/scanSavedExpiryDates';
+import { expiryStatusText } from '../documents/documentExpiry';
 
 interface DocumentsVaultViewProps {
   lang?: 'EN' | 'AR';
@@ -52,6 +54,11 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadSequence = useRef(0);
+  const [expiryScan,setExpiryScan]=useState('');
+  const [expiryScanBusy,setExpiryScanBusy]=useState(false);
+  const cancelExpiryScan=useRef(false);
+  const scanningExpiryRef=useRef(false);
+  useEffect(()=>()=>{cancelExpiryScan.current=true;},[]);
 
   // Filters State
   const [search, setSearch] = useState('');
@@ -64,6 +71,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
   const entityType = searchEntityType;
   const switchCategory = (kind: 'Employee' | 'Vehicle' | 'Company') => {
     if (kind === entityType) return;
+    cancelExpiryScan.current=true;
     ++loadSequence.current;
     setSummary(null); setPage(1); setTotalPages(1);
     setSearchEntityType(kind); setUploadMode(kind); setSelectedEmployee(null); setSearch(''); setEmployeeResults([]); setDocumentTypeId(''); setSelectedIds([]); setDocuments([]); setLoading(true); setExpiryRange('ALL'); setStatus('');
@@ -157,6 +165,28 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
     return () => { active = false; };
   }, [entityType, documents]);
 
+  const readSavedExpiries=async()=>{
+    if(scanningExpiryRef.current||entityType!=='Employee')return;
+    scanningExpiryRef.current=true;cancelExpiryScan.current=false;setExpiryScanBusy(true);
+    setExpiryScan('Finding saved documents without expiry dates…');
+    try{
+      // Snapshot IDs first; updating a date must not shift later pages out of the scan.
+      const candidates:DbEntityDocument[]=[];
+      let p=1;
+      do{
+        const r=await documentService.getDocuments({entityType:'Employee',entityId:selectedEmployee?.id,missingExpiry:true,page:p,pageSize:100,sortBy:'createdAt',sortOrder:'asc'});
+        candidates.push(...r.documents);
+        if(p>=r.totalPages||cancelExpiryScan.current)break;
+        p++;
+      }while(true);
+      const types=docTypes.length?docTypes:await documentService.getDocumentTypes();
+      const result=await scanSavedExpiryDates(candidates,types,(done,total,saved)=>setExpiryScan('Reading saved dates: '+done+' / '+total+' · '+saved+' saved'),()=>cancelExpiryScan.current);
+      setExpiryScan((cancelExpiryScan.current?'Stopped: ':'Finished: ')+result.saved+' expiry dates saved · '+result.unreadable+' not readable · '+result.failed+' failed');
+      await loadVaultData();
+    }catch(e:any){setExpiryScan('Expiry scan could not finish: '+(e?.message||'Try again'));}
+    finally{scanningExpiryRef.current=false;setExpiryScanBusy(false);}
+  };
+
   const viewSavedFile = async (doc: DbEntityDocument) => {
     try {
       const file = await clientStorageService.getAuthorizedReadUrl(doc.id);
@@ -179,7 +209,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
 
   const grouped = new Map<string, DbEntityDocument[]>();
   for (const doc of documents.filter((item) => item.entity_type.toLowerCase() === entityType.toLowerCase())) {
-    const sided = ['dt_eid', 'dt_dl', 'dt_mulkiya'].includes(doc.document_type_id);
+    const sided = ['dt_eid','dt_emirates_id','dt_dl','dt_license','dt_mulkiya'].includes(doc.document_type_id);
     const key = sided ? [doc.entity_type, doc.entity_id, doc.document_type_id].join(':') : doc.id;
     grouped.set(key, [...(grouped.get(key) || []), doc]);
   }
@@ -274,7 +304,8 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {entityType==='Employee'&&<button type="button" onClick={()=>expiryScanBusy?(cancelExpiryScan.current=true):void readSavedExpiries()} disabled={!expiryScanBusy&&isUploadOpen} className="px-3 py-2.5 rounded-xl font-bold text-xs border border-blue-300 text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5"><RefreshCw className={expiryScanBusy?'w-4 h-4 animate-spin':'w-4 h-4'}/>{expiryScanBusy?'Stop reading dates':'Read missing expiry dates'}</button>}
           <button
             id="btn-toggle-r2-storage"
             onClick={() => setShowStorageDiagnostics(!showStorageDiagnostics)}
@@ -435,6 +466,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
         </div>
       )}
 
+      {expiryScan&&entityType==='Employee'&&<div role="status" className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 text-xs">{expiryScan}</div>}
       {loadError && <div role="alert" className="p-3 rounded-xl bg-rose-50 text-rose-700 text-sm">{loadError}</div>}
 
       {/* Advanced Filter Bar */}
@@ -471,7 +503,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
             className="px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-hidden"
           >
             <option value="">All Document Categories</option>
-            {docTypes.filter((dt) => String(dt.category || '').toUpperCase() === entityType.toUpperCase() || (entityType === 'Employee' && dt.category === 'OTHER')).map((dt) => (
+            {docTypes.filter((dt) => dt.id!=='dt_photo'&&(String(dt.category || '').toUpperCase() === entityType.toUpperCase() || (entityType === 'Employee' && dt.category === 'OTHER'))).map((dt) => (
               <option key={dt.id} value={dt.id}>
                 {dt.name}
               </option>
@@ -518,6 +550,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
                 <div className="p-4 space-y-3">
                   <p title={doc.current_file_name} className="text-xs text-slate-500 truncate">{doc.current_file_name || 'Saved file'}</p>
                   <p className="text-xs text-slate-600">Expiry: {doc.expiry_date || 'Not set'}</p>
+                  <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">{doc.expiry_date?expiryStatusText(doc.expiry_date):'Expiry not set'}</p>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => setPreviewDoc(doc)} className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-blue-50 text-blue-700 font-bold text-xs"><Eye className="w-4 h-4"/> View</button>
                     <button type="button" onClick={() => back ? setPreviewDoc(doc) : downloadSavedFile(doc)} className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-blue-600 text-white font-bold text-xs"><Download className="w-4 h-4"/> Download</button>
@@ -673,7 +706,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
 
                       {/* Expiry Date */}
                       <td className="p-3.5 font-mono font-bold text-slate-700 dark:text-slate-300">
-                        {doc.expiry_date || 'Indefinite'}
+                        {doc.expiry_date || 'Not set'}
                       </td>
 
                       {/* Days Left & Status Badge */}
@@ -693,7 +726,7 @@ export const DocumentsVaultView: React.FC<DocumentsVaultViewProps> = ({ lang = '
                         ) : (
                           <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 font-extrabold text-[10px] rounded-lg inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" />
-                            Valid
+                            Valid ({doc.days_remaining}d left)
                           </span>
                         )}
                       </td>

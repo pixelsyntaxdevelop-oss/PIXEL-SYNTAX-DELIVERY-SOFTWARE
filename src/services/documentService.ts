@@ -26,6 +26,7 @@ export interface DocumentFilterParams {
   employeeStatus?: string;
   projectId?: string;
   expiryRange?: string;
+  missingExpiry?: boolean;
   expiryBucket?: '0_15' | '16_30' | '31_40' | 'DUE_40' | 'EXPIRED' | 'VALID' | 'ALL' | string;
   page?: number;
   pageSize?: number;
@@ -146,6 +147,7 @@ export const documentService = {
     if (params.employeeStatus) query.append('employeeStatus', params.employeeStatus);
     if (params.projectId) query.append('projectId', params.projectId);
     if (params.expiryRange) query.append('expiryRange', params.expiryRange);
+    if (params.missingExpiry) query.append('missingExpiry','1');
     if (params.expiryBucket) query.append('expiryBucket', params.expiryBucket);
     if (params.page) query.append('page', String(params.page));
     if (params.pageSize) query.append('pageSize', String(params.pageSize));

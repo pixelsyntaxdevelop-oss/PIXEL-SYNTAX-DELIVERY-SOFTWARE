@@ -6,9 +6,10 @@ import { DbDocumentType, DbEntityDocument } from '../../types/database';
 import { DocumentFilePreview } from './DocumentFilePreview';
 import { folderHasSides, readFolderEids, folderSlotConflicts, folderMime, type FolderMatch } from './folderDocumentMatching';
 import { createFolderReader } from './folderDocumentOCR';
+import { requiresScannedExpiry, expiryStatusText } from './documentExpiry';
 import { autoEmployeePortrait } from './autoEmployeePortrait';
 import { masterEmployeeService } from '../../services/masterEmployeeService';
-type FolderReviewItem = { file: File; label?: string; reason?: string; assigned: boolean };
+type FolderReviewItem = { file: File; label?: string; reason?: string; assigned: boolean; expiry?:string };
 
 interface DocumentUploadModalProps {
   isOpen: boolean;
@@ -119,7 +120,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         const active = documents.filter((d) => !d.is_archived && d.status !== 'ARCHIVED');
         setDocs(active);
         setDocsReady(true);
-        setExpiryDates(Object.fromEntries(active.map((d) => [d.document_type_id, d.expiry_date || ''])));
+        setExpiryDates(Object.fromEntries(active.filter(d=>d.expiry_date).map(d=>[d.document_type_id,d.expiry_date!])));
         setExpiryDirty({});
 
       })
@@ -178,7 +179,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
       if(!profile || profile.id!==employee.id)throw new Error('Employee record could not be verified. No files uploaded.');
       const expected=String(profile.emirates_id_number||'').replace(/\D/g,'');
       reader=await createFolderReader();
-      const inspected:{file:File;match?:FolderMatch;reason?:string;confidence:number;index:number}[]=[];
+      const inspected:{file:File;match?:FolderMatch;reason?:string;confidence:number;index:number;text?:string;expiry?:string}[]=[];
       const update=(index:number,patch:Partial<FolderReviewItem>)=> {
         if(scanId===folderScanId.current)setFolderReview(rows=>rows.map((row,i)=>i===index?{...row,...patch}:row));
       };
@@ -197,8 +198,8 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
           const ids=readFolderEids(result.text);
           const mismatch=ids.length>1 || (expected.length===15&&ids.length===1&&ids[0]!==expected);
           const reason=mismatch?'Identity number does not match selected employee — not uploaded':!result.match?'Document type could not be identified from its contents — not uploaded':undefined;
-          inspected.push({file,match:result.match,reason,confidence:result.confidence,index});
-          update(index,{label:result.match?.label,reason:reason||'Recognized — waiting to upload'});
+          inspected.push({file,match:result.match,reason,confidence:result.confidence,index,text:result.text,expiry:result.expiry});
+          update(index,{label:result.match?.label,reason:reason||'Recognized — waiting to upload',expiry:result.expiry});
         }catch(e:any){
           const reason='Could not open/read file: '+(e?.message||'Check that it is extracted and available on this device');
           inspected.push({file,reason,confidence:0,index});update(index,{reason});
@@ -211,6 +212,8 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
       setDocs(active);
       const occupied=[...Object.keys(files),...active.map(d=>d.document_type_id+':'+(hasSides(d.document_type_id)?slotOf(d):'file'))];
       const candidates=inspected.filter(x=>x.match&&!x.reason).sort((a,b)=>b.confidence-a.confidence||a.index-b.index);
+      const datesByType=new Map<string,Set<string>>();
+      for(const entry of candidates){const id=entry.match!.key.split(':')[0];if(entry.expiry){const dates=datesByType.get(id)||new Set<string>();dates.add(entry.expiry);datesByType.set(id,dates);}}
       for(const entry of candidates){
         if(scanId!==folderScanId.current)return;
         const match=entry.match!;
@@ -224,19 +227,26 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
           const result=await clientStorageService.uploadDocumentDirectly(file,{entity_type:mode,entity_id:employee.id,entity_name:employee.name,document_type_id:type.id,document_type_name:type.name,description:type.name+' for '+employee.name});
           if(!result.document?.id)throw new Error('Upload not confirmed');
           occupied.push(match.key);completed++;
+          const dates=datesByType.get(type.id);
+          const expiry=requiresScannedExpiry(type)&&dates?.size===1?[...dates][0]:'';
+          let reason:string|undefined;
+          if(expiry){
+            try{const updated=await clientStorageService.updateDocumentExpiry(result.document.id,expiry,true);result.document={...result.document,...updated};setExpiryDates(old=>({...old,[type.id]:updated.expiry_date||expiry}));}
+            catch{reason='Saved, but expiry could not be recorded. Use Read missing expiry dates.';}
+          }else if(requiresScannedExpiry(type))reason='Saved; expiry not readable or conflicting.';
           setDocs(previous=>[result.document,...previous.filter(d=>d.id!==result.document.id)]);
-          update(entry.index,{assigned:true,label:match.label,reason:undefined});
+          update(entry.index,{assigned:true,label:match.label,reason,expiry:result.document.expiry_date||undefined});
         }catch(e:any){update(entry.index,{reason:'Upload failed: '+(e?.message||'Choose folder again to retry')});}
       }
       if(scanId!==folderScanId.current)return;
-      setProgress('Checking saved documents for a clear profile photo…');
-      // Close the folder OCR worker before opening a second reader for portrait extraction.
+      setProgress(completed+' uploaded automatically · '+(selected.length-completed)+' not uploaded');
+      // Portrait processing is deliberately independent of the document upload.
       if(reader){await reader.close().catch(()=>{});reader=undefined;}
-      let photo:'saved'|'existing'|'unavailable'='unavailable';
-      try{photo=await autoEmployeePortrait(profile,types);}catch{/* Document uploads remain successful. */}
-      if(scanId!==folderScanId.current)return;
-      setProgress(completed+' uploaded automatically · '+(selected.length-completed)+' not uploaded'+(photo==='saved'?' · Profile photo added':photo==='existing'?' · Profile photo already exists':' · No clear verified portrait found'));
-      if(completed||photo==='saved')onSuccess({uploaded:completed,profilePhotoSaved:photo==='saved'});
+      if(mode==='Employee'){
+        const localSources=candidates.filter(x=>x.match&&x.text).map(x=>({file:x.file,text:x.text!,typeId:x.match!.key.split(':')[0],side:x.match!.key.split(':')[1]}));
+        void autoEmployeePortrait(profile,types,localSources).catch(()=>{});
+      }
+      if(completed)onSuccess({uploaded:completed});
     } catch (e: any) {
       if (scanId === folderScanId.current) {setError(e?.message || 'Folder could not be read.');setProgress(completed+' uploaded');if(completed)onSuccess({uploaded:completed});}
     } finally {
@@ -257,6 +267,8 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     const failures: string[] = [];
     const replacedIds = new Set<string>();
     const archivedIds = new Set<string>();
+    let reader: Awaited<ReturnType<typeof createFolderReader>>|undefined;
+    const manualSources:{file:File;text:string;typeId:string;side?:string}[]=[];
     for (const [key, file] of queued) {
       const [typeId, slot = 'pdf'] = key.split(':');
       const type = types.find((item) => item.id === typeId);
@@ -268,6 +280,18 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         (hasSides(typeId) && slot === 'pdf' ? matching[0] :
           hasSides(typeId) && slot === 'front' ? matching.find((d) => slotOf(d) === 'pdf') : undefined);
       setProgress(`Uploading ${completed + failures.length + 1} / ${queued.length}: ${labelFor(type)}`);
+      let scannedExpiry='';
+      if(mode==='Employee'){
+        try{
+          setProgress('Reading '+labelFor(type)+'…');
+          reader ||= await createFolderReader();
+          const scan=await reader.read(file,types);
+          if(scan.match?.key.split(':')[0]===typeId){
+            scannedExpiry=scan.expiry;
+            manualSources.push({file,text:scan.text,typeId,side:scan.match.key.split(':')[1]});
+          }
+        }catch{/* Manual upload still works if OCR cannot read the document. */}
+      }
       try {
         const result = await clientStorageService.uploadDocumentDirectly(file, {
           entity_type: mode,
@@ -281,9 +305,10 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
           replacementReason: existing ? `New scan uploaded from ${mode.toLowerCase()} document boxes` : undefined,
           description: `${type.name} for ${employee.name}`,
         });
-        const expiryDate = expiryDates[typeId] || '';
+        const expiryDate = expiryDirty[typeId] ? expiryDates[typeId]||'' : scannedExpiry || (mode!=='Employee'?expiryDates[typeId]||'':'');
         if (result.document && expiryDate) {
-          result.document = await clientStorageService.updateDocumentExpiry(result.document.id, expiryDate);
+          try { const updated=await clientStorageService.updateDocumentExpiry(result.document.id,expiryDate);result.document={...result.document,...updated};setExpiryDates(previous=>({...previous,[typeId]:expiryDate})); }
+          catch { failures.push(labelFor(type)+': uploaded, but expiry could not be saved'); }
         }
         completed++;
         if (existing) replacedIds.add(existing.id);
@@ -324,14 +349,13 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         failures.push(`${existing.document_type_name || existing.document_type_id}: ${e?.message || 'Expiry save failed'}`);
       }
     }
-    let photoSaved=false;
+    if(reader)await reader.close().catch(()=>{});
     if(mode==='Employee'&&completed>0){
-      setProgress('Checking documents for a profile photo…');
-      try{const profile=await masterEmployeeService.getMasterEmployeeById(employee.id);if(profile?.id===employee.id)photoSaved=(await autoEmployeePortrait(profile,types))==='saved';}catch{/* The original saved documents remain intact. */}
+      void masterEmployeeService.getMasterEmployeeById(employee.id).then(profile=>profile?.id===employee.id?autoEmployeePortrait(profile,types,manualSources):undefined).catch(()=>{});
     }
     setSaving(false);
-    setProgress(photoSaved?'Profile photo saved':'');
-    if (completed) onSuccess({ uploaded: completed, profilePhotoSaved:photoSaved });
+    setProgress('');
+    if (completed) onSuccess({ uploaded: completed });
     if (failures.length) {
       setError(`${completed} saved. ${failures.join(' | ')}. Failed files are still selected; retry Save.`);
     } else {
@@ -393,18 +417,18 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                 {folderReview.map((row, index) => <div key={index} className="p-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold break-all">{row.file.name}</p>
-                    <p className={row.assigned ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>{row.assigned ? 'Uploaded: ' + row.label : row.reason}</p>
+                    <p className={row.assigned ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}>{row.assigned ? 'Uploaded: ' + row.label + (row.expiry?' · '+row.expiry+' · '+expiryStatusText(row.expiry):'') + (row.reason?' · '+row.reason:'') : row.reason}</p>
                   </div>
 
                 </div>)}
               </div>
-              <p className="text-[11px] text-slate-500">No manual assignment or Save All required for folder uploads. Unreadable files are skipped; existing documents stay unchanged.</p>
+              <p className="text-[11px] text-slate-500">No manual assignment or Save All required for folder uploads. Expiry dates are saved when readable. Existing files are never replaced automatically.</p>
             </div>}
           </section>}
 
           {employee && (loading || loadingDocs) && <p className="text-sm text-slate-500">Loading document boxes...</p>}
           {employee && !loading && !loadingDocs && <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {types.map((type) => {
+            {types.filter(type=>type.id!=='dt_photo').map((type) => {
               const matches = docs.filter((d) => d.document_type_id === type.id)
                 .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
               const renderSlot = (slot: 'pdf' | 'front' | 'back' | 'file') => {
@@ -458,6 +482,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                     setExpiryDirty((previous) => ({ ...previous, [type.id]: true }));
                   }} className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 dark:bg-slate-800 px-2 py-1.5 text-xs" />
                 </label>
+                {!!expiryDates[type.id]&&<p className="text-xs font-semibold text-slate-600 dark:text-slate-300">{expiryStatusText(expiryDates[type.id])}</p>}
               </div>;
             })}
             {!types.length && <p className="text-sm text-rose-600">No document types available. Please check Document Settings.</p>}
