@@ -24,7 +24,8 @@ export async function scanSavedExpiryDates(
         const scan=await reader.read(file,types);
         if(cancelled())break;
         const type=scan.match?.key.split(':')[0];
-        if(type===d.document_type_id&&scan.expiry){
+        const sameType=type===d.document_type_id||(['dt_labor','dt_work_permit'].includes(type||'')&&['dt_labor','dt_work_permit'].includes(d.document_type_id));
+        if(sameType&&scan.expiry){
           const result=await clientStorageService.updateDocumentExpiry(d.id,scan.expiry,true);
           if(result.expiry_date){updated.push(result);saved++;}
           else unreadable++;

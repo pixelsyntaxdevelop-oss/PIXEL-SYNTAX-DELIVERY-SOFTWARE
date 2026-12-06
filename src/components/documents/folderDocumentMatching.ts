@@ -1,3 +1,4 @@
+import { validatedPassportMrzExpiry } from './documentExpiry';
 // Local-only classification. No document bytes leave the browser until Save All.
 export type FolderDocType = { id: string; name: string; code?: string };
 export type FolderSlot = 'file' | 'pdf' | 'front' | 'back';
@@ -79,7 +80,7 @@ export function matchFolderContent(text:string,mime:string,types:FolderDocType[]
   const re=(p:RegExp)=>p.test(t);
   const found: {kind:Kind; side?:'front'|'back'}[]=[];
   const add=(kind:Kind,side?:'front'|'back')=>found.push({kind,side});
-  const passportMrz=/P[<«‹][A-Z<]{3}[A-Z<]{4,}/.test(raw);
+  const passportMrz=/P[<«‹][A-Z<]{3}[A-Z<]{4,}/.test(raw)||!!validatedPassportMrzExpiry(text);
   const eidMrz=/I[L1]ARE[0-9A-Z<]{10,}/.test(raw);
   const eidTitle=re(/\b(?:resident identity card|citizen identity card|emirates identity card|emirates id card|united arab emirates identity card|identity card)\b/);
   const eidFront=(eidTitle && (readFolderEids(text).length>0 || (re(/\b(?:id number|identity number|date of birth|expiry date)\b/) && re(/\b(?:united arab emirates|federal authority)\b/)))) || (readFolderEids(text).length===1 && re(/\b(?:id number|identity number|emirates id|identity citizenship|resident identity)\b/) && !re(/\b(?:residence permit|residence visa|work permit|labour card|labor card)\b/));
@@ -144,7 +145,7 @@ export function resolveFolderDocument(name:string,text:string,mime:string,types:
     side=back&&!front?'back':front||id?'front':undefined;
     if(re(/\b(?:back|rear|reverse)\b/)&&!back&&mime!=='application/pdf')return;
   }else if(k==='passport'){
-    verified=re(/\b(?:passport|pass port|passeport|travel document)\b/)&&re(/\b(?:nationality|surname|given names|birth|expiry|date of issue|passport no|passport number)\b/);
+    verified=(re(/\b(?:passport|pass port|passeport|travel document)\b/)&&re(/\b(?:nationality|surname|given names|birth|expiry|date of issue|passport no|passport number)\b/))||(Number(re(/\b(?:surname|given names)\b/))+Number(re(/\b(?:nationality|place of birth)\b/))+Number(re(/\b(?:date of issue|date of expiry)\b/))+Number(re(/\b(?:date of birth|birth date)\b/))>=3);
   }else if(k==='visa')verified=re(/\b(?:visa|residency|residence|permit)\b/)&&re(/\b(?:file number|passport|validity|expiry|issue|unified number|uid)\b/);
   else if(k==='labor'||k==='work')verified=re(/\b(?:labour|labor|mohre|work permit|ministry of human resources)\b/)&&re(/\b(?:permit|card|employee|occupation|expiry)\b/);
   else if(k==='license'){verified=re(/\b(?:driving|licen[cs]e|traffic code)\b/)&&re(/\b(?:licen[cs]e|expiry|traffic|vehicle|name)\b/);side=re(/\b(?:vehicle categories|traffic code)\b/)&&!re(/\b(?:name|date of birth|expiry)\b/)?'back':'front';}
